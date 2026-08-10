@@ -1,0 +1,27 @@
+# Virtual environments
+venv/
+.venv/
+env/
+ENV/
+*.venv
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# Monitoring output (regenerate by rerunning the STREL/experiment_*.py scripts)
+STREL/verdict/
+
+# Editors / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
