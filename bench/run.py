@@ -16,7 +16,7 @@ import sys
 from collections.abc import Iterator, Sequence
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from logic_asts.base import Not, Variable
 from logic_asts.strel import STRELExpr
@@ -30,6 +30,9 @@ from strel_automata import (
     reachable_from_goal,
 )
 from strel_automata.data import Dimension
+
+if TYPE_CHECKING:
+    from bench.baselines.moonlight import MoonlightResult
 
 TRAJECTORY_ROOT = Path("trajectory_data")
 
@@ -50,11 +53,16 @@ def default_specs() -> SpecSet:
     ]
 
 
-def _iter_jobs(
+def _iter_specs(
     scenarios: Sequence[tuple[Scenario, SpecSet]], egos: int | None
-) -> Iterator[tuple[Scenario, str, STRELExpr[str], int]]:
+) -> Iterator[tuple[Scenario, str, STRELExpr[str], list[int]]]:
+    """Each specification a scenario can label, with the egos to monitor it at.
+
+    Yields per specification rather than per ego, since MoonLight produces every
+    ego's verdict in one call.
+    """
     for scenario, specs in scenarios:
-        chosen = scenario.egos if egos is None else scenario.egos[:egos]
+        chosen = list(scenario.egos if egos is None else scenario.egos[:egos])
         for name, expr in specs:
             atoms: Iterator[Variable[str] | Not[Any]] = expr.atomic_predicates(
                 assume_nnf=False
@@ -68,8 +76,7 @@ def _iter_jobs(
                     file=sys.stderr,
                 )
                 continue
-            for ego in chosen:
-                yield scenario, name, expr, ego
+            yield scenario, name, expr, chosen
 
 
 def build_main_suite(args: argparse.Namespace) -> list[tuple[Scenario, SpecSet]]:
@@ -122,6 +129,21 @@ def build_sweep_suite(args: argparse.Namespace) -> list[tuple[Scenario, SpecSet]
     return scenarios
 
 
+def _write_verdicts(
+    out: Path, scenario: str, spec: str, result: MoonlightResult
+) -> None:
+    """Keep MoonLight's per-location verdict signal as a regression artifact."""
+    import numpy as np
+
+    folder = out / "verdicts"
+    folder.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(
+        folder / f"{scenario}_{spec}.npz",
+        verdicts=result.verdicts,
+        valid_until=result.valid_until,
+    )
+
+
 def write_outputs(
     out: Path,
     records: list[RunRecord],
@@ -155,25 +177,27 @@ def write_outputs(
 def summarise(records: list[RunRecord]) -> None:
     """Print the table the paper reports, grouped by scenario and specification."""
     header = (
-        f"{'scenario':<12} {'spec':<30} {'|L|':>4} {'steps':>6} {'egos':>5} "
+        f"{'backend':<10} {'scenario':<12} {'spec':<30} {'|L|':>4} {'steps':>6} {'egos':>5} "
         f"{'s/step':>10} {'p99 s':>10} {'s/trace':>10} {'|Q|':>6} {'bound':>7} "
         f"{'paths':>9} {'sat':>5}"
     )
     print("\n" + header)
     print("-" * len(header))
 
-    groups: dict[tuple[str, str], list[RunRecord]] = {}
+    groups: dict[tuple[str, str, str], list[RunRecord]] = {}
     for record in records:
-        groups.setdefault((record.scenario, record.spec), []).append(record)
+        groups.setdefault((record.backend, record.scenario, record.spec), []).append(
+            record
+        )
 
-    for (scenario, spec), group in groups.items():
+    for (backend, scenario, spec), group in groups.items():
         n = len(group)
         per_step = sum(r.mean_nanos for r in group) / n * 1e-9
         p99 = max(r.p99_nanos for r in group) * 1e-9
         per_trace = sum(r.total_nanos for r in group) * 1e-9
         sat = sum(r.verdict for r in group)
         print(
-            f"{scenario:<12} {spec:<30} {group[0].locations:>4} {group[0].steps:>6} "
+            f"{backend:<10} {scenario:<12} {spec:<30} {group[0].locations:>4} {group[0].steps:>6} "
             f"{n:>5} {per_step:>10.3e} {p99:>10.3e} {per_trace:>10.3e} "
             f"{max(r.states_declared for r in group):>6} {group[0].state_bound:>7} "
             f"{sum(r.paths for r in group):>9} {sat:>3}/{n:<2}"
@@ -194,6 +218,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--max-steps", type=int, default=200)
     parser.add_argument("--egos", type=int, default=5, help="egos per scenario")
     parser.add_argument("--all-egos", action="store_true")
+    parser.add_argument(
+        "--backend", choices=("automaton", "moonlight", "both"), default="automaton"
+    )
     parser.add_argument("--emit-steps", action="store_true", help="per-step CSV too")
     args = parser.parse_args(argv)
 
@@ -201,20 +228,42 @@ def main(argv: Sequence[str] | None = None) -> int:
     scenarios = builder(args)
     egos = None if args.all_egos else args.egos
 
+    backends = ("automaton", "moonlight") if args.backend == "both" else (args.backend,)
     records: list[RunRecord] = []
     steps: list[StepRecord] = []
-    for scenario, name, expr, ego in _iter_jobs(scenarios, egos):
-        result: RunResult = measure_run(
-            scenario, name, expr, ego, collect_steps=args.emit_steps
-        )
-        records.append(result.record)
-        steps.extend(result.steps)
-        print(
-            f"  {scenario.name:<12} {name:<32} ego={scenario.name_of(ego):<10} "
-            f"{result.record.seconds_per_step:.3e} s/step  "
-            f"|Q|={result.record.states_declared}",
-            flush=True,
-        )
+    for scenario, name, expr, chosen in _iter_specs(scenarios, egos):
+        if "automaton" in backends:
+            for ego in chosen:
+                result: RunResult = measure_run(
+                    scenario, name, expr, ego, collect_steps=args.emit_steps
+                )
+                records.append(result.record)
+                steps.extend(result.steps)
+            print(
+                f"  automaton {scenario.name:<10} {name:<32} "
+                f"{records[-1].seconds_per_step:.3e} s/step  "
+                f"|Q|={records[-1].states_declared}",
+                flush=True,
+            )
+        if "moonlight" in backends:
+            from bench.baselines.moonlight import (
+                MoonlightNoVerdict,
+                measure_moonlight,
+            )
+
+            try:
+                ml_records, ml = measure_moonlight(scenario, name, expr, egos=chosen)
+            except MoonlightNoVerdict as err:
+                print(f"skip: {scenario.name} {name}: {err}", file=sys.stderr)
+                continue
+            records.extend(ml_records)
+            _write_verdicts(args.out, scenario.name, name, ml)
+            print(
+                f"  moonlight {scenario.name:<10} {name:<32} "
+                f"{ml.monitor_nanos / 1e9:.3f} s total  "
+                f"batched={ml.batched}  valid<={ml.valid_until}",
+                flush=True,
+            )
 
     if not records:
         print("no runs produced", file=sys.stderr)
@@ -222,6 +271,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     meta: dict[str, object] = {
         "suite": args.suite,
+        "backend": args.backend,
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "processor": platform.processor(),

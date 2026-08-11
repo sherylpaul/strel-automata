@@ -12,6 +12,7 @@ so an unmeasured monitor pays nothing.
 from __future__ import annotations
 
 import contextlib
+import resource
 import statistics
 from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass, field
@@ -27,7 +28,12 @@ from strel_automata.automaton import StrelAutomaton
 from strel_automata.monitor import Monitor
 from strel_automata.spatial import Location, State
 
-__all__ = ["RunRecord", "StepRecord", "measure_run", "spatial_counters"]
+__all__ = ["RunRecord", "StepRecord", "measure_run", "peak_rss", "spatial_counters"]
+
+
+def peak_rss() -> int:
+    """Peak resident set size of this process, in bytes."""
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
 
 
 @dataclass
@@ -94,6 +100,7 @@ class StepRecord:
 class RunRecord:
     """One trace monitored at one ego location."""
 
+    backend: str
     scenario: str
     spec: str
     ego: int
@@ -117,6 +124,13 @@ class RunRecord:
     reach_calls: int
     escape_calls: int
     paths: int
+    batched: bool = False
+    """Whether one call produced every ego's verdict, making the per-ego times a
+    share of a batch rather than separate measurements."""
+
+    peak_rss_bytes: int = 0
+    """Process-wide high-water mark, so it includes anything measured earlier in
+    the same process -- notably a JVM once one has been started."""
 
     @property
     def seconds_per_step(self) -> float:
@@ -209,6 +223,7 @@ def measure_run(
         totals = Counters(counters.reach_calls, counters.escape_calls, counters.paths)
 
     record = RunRecord(
+        backend="automaton",
         scenario=scenario.name,
         spec=spec_name,
         ego=ego,
@@ -232,5 +247,6 @@ def measure_run(
         reach_calls=totals.reach_calls,
         escape_calls=totals.escape_calls,
         paths=totals.paths,
+        peak_rss_bytes=peak_rss(),
     )
     return RunResult(record=record, steps=steps)

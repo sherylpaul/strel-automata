@@ -1,0 +1,272 @@
+"""MoonLight as a second backend over the same scenarios.
+
+MoonLight monitors a whole trace in one call and returns a piecewise-constant
+verdict per location. This wraps that in the same :py:class:`RunRecord` the
+automaton backend produces, so both land in one table.
+
+The specification comes from :py:func:`strel_automata.moonlight.to_moonlight` and
+the labels from ``Scenario.make_label_fn``, so neither the formula nor the atoms
+can drift between the two backends.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import time
+from collections.abc import Hashable, Sequence
+from typing import Any
+
+import numpy as np
+import numpy.typing as npt
+from logic_asts.strel import STRELExpr
+
+from bench.measure import RunRecord, peak_rss
+from bench.scenarios import Scenario
+from strel_automata.moonlight import signal_variables, to_moonlight
+from strel_automata.spatial import Location
+
+__all__ = [
+    "MoonlightNoVerdict",
+    "MoonlightResult",
+    "measure_moonlight",
+    "scenario_to_inputs",
+    "unmonitorable",
+]
+
+
+class MoonlightNoVerdict(Exception):
+    """The trace is too short for MoonLight to conclude anything."""
+
+
+def unmonitorable[AP: Hashable](expr: STRELExpr[AP], steps: int) -> str | None:
+    """Why MoonLight cannot monitor ``expr`` over ``steps`` samples, if it cannot.
+
+    Being offline, MoonLight has no end-of-trace convention: a formula whose
+    horizon outruns the trace yields an empty signal, and converting that to an
+    array throws a NullPointerException out of the JVM. Better to say so first.
+    """
+    horizon = expr.horizon()
+    if not math.isfinite(horizon):
+        return f"unbounded horizon over a finite {steps}-step trace"
+    if horizon >= steps:
+        return f"horizon {horizon:g} needs more than the {steps} steps available"
+    return None
+
+
+_loader_cache: Any = None
+
+
+def _script_loader() -> Any:
+    """Import MoonLight, starting a JVM the first time.
+
+    ``JAVA_HOME`` has to point at a JDK *before* the import, so this is deferred
+    rather than done at module scope.
+    """
+    global _loader_cache
+    if _loader_cache is None:
+        if "JAVA_HOME" not in os.environ:
+            import jdk4py
+
+            os.environ["JAVA_HOME"] = str(jdk4py.JAVA_HOME)
+        import jnius_config
+
+        if not jnius_config.vm_running:
+            jnius_config.add_options("-Xmx4g")
+        from moonlight import ScriptLoader
+
+        _loader_cache = ScriptLoader
+    return _loader_cache
+
+
+def scenario_to_inputs(
+    scenario: Scenario, ego: Location, variables: Sequence[str]
+) -> tuple[list[float], list[list[list[float]]], list[float], list[list[list[float]]]]:
+    """Build MoonLight's four arguments from a scenario.
+
+    :param variables: the signal variables, in the order the script declares them.
+        MoonLight matches them positionally and the wrong order does not raise.
+    :returns: ``(graph_times, graph, signal_times, signal)``, the signal being
+        location-major -- ``signal[agent][time][variable]``.
+    """
+    times = [float(t) for t in range(scenario.steps)]
+    label_fn = scenario.make_label_fn(ego)
+
+    graph: list[list[list[float]]] = []
+    for model in scenario.graphs:
+        edges = [
+            [float(u), float(v), float(w)]
+            for u, v, w in model.edges(data=scenario.dist_attr, default=1.0)
+        ]
+        # pyjnius infers the Java array type from the first element, so an empty
+        # edge list raises IndexError. A positive-weight self-loop is never on a
+        # shortest path, so adding one everywhere changes no verdict.
+        edges += [[float(n), float(n), 1.0] for n in range(scenario.locations)]
+        graph.append(edges)
+
+    signal = [
+        [
+            [float(label_fn(scenario.graphs[t], loc, ap)) for ap in variables]
+            for t in range(scenario.steps)
+        ]
+        for loc in range(scenario.locations)
+    ]
+    return times, graph, times, signal
+
+
+class MoonlightResult:
+    """The verdict signal for every location, plus what it cost."""
+
+    def __init__(
+        self,
+        verdicts: npt.NDArray[np.bool_],
+        valid_until: int,
+        build_nanos: int,
+        monitor_nanos: int,
+        batched: bool,
+    ) -> None:
+        self.verdicts: npt.NDArray[np.bool_] = verdicts
+        """``(locations, steps)``, dense."""
+
+        self.valid_until: int = valid_until
+        """Last timestep whose verdict is meaningful.
+
+        Past ``steps - 1 - horizon`` a bounded operator has run out of trace and
+        MoonLight holds its last value, so those entries say nothing about the
+        specification.
+        """
+
+        self.build_nanos: int = build_nanos
+        self.monitor_nanos: int = monitor_nanos
+        self.batched: bool = batched
+
+
+def _densify(result: npt.NDArray[np.float64], steps: int) -> npt.NDArray[np.bool_]:
+    """Resample MoonLight's change points onto every timestep.
+
+    The result holds only the points where a value changes, but every location
+    shares one time grid that contains all of them, so this is exact.
+    """
+    grid = result[0, :, 0]
+    if not all(np.array_equal(grid, result[i, :, 0]) for i in range(result.shape[0])):
+        raise ValueError(
+            "moonlight: locations do not share one time grid; densify each separately"
+        )
+    index = np.searchsorted(grid, np.arange(steps, dtype=float), side="right") - 1
+    # Boolean verdicts come back as +1.0 / -1.0, and bool(-1.0) is True.
+    return np.asarray(result[:, index, 1] > 0)
+
+
+def measure_moonlight[AP: Hashable](
+    scenario: Scenario,
+    spec_name: str,
+    expr: STRELExpr[AP],
+    *,
+    egos: Sequence[Location] | None = None,
+) -> tuple[list[RunRecord], MoonlightResult]:
+    """Monitor ``expr`` over ``scenario`` and record what it cost.
+
+    One call covers every location unless the labelling depends on the ego -- a
+    marker predicate does -- in which case each ego needs its own call, and the
+    cost difference between the two cases is itself a result.
+    """
+    if reason := unmonitorable(expr, scenario.steps):
+        raise MoonlightNoVerdict(f"moonlight: {reason}")
+
+    loader = _script_loader()
+    variables = signal_variables(expr)
+    chosen = list(scenario.egos if egos is None else egos)
+
+    script = to_moonlight(expr, dist_attr=scenario.dist_attr)
+    build_start = time.perf_counter_ns()
+    component = loader.loadFromText(script).getMonitor("phi").scriptComponent
+    build_nanos = time.perf_counter_ns() - build_start
+
+    def monitor(ego: Location) -> tuple[npt.NDArray[np.bool_], int]:
+        graph_times, graph, signal_times, signal = scenario_to_inputs(
+            scenario, ego, variables
+        )
+        start = time.perf_counter_ns()
+        raw = np.array(
+            component.monitorToDoubleArrayAdjacencyList(
+                graph_times, graph, signal_times, signal
+            )
+        )
+        elapsed = time.perf_counter_ns() - start
+        return _densify(raw, scenario.steps), elapsed
+
+    batched = not _ego_dependent(scenario, variables, chosen)
+    if batched:
+        verdicts, monitor_nanos = monitor(chosen[0])
+        per_ego_nanos = monitor_nanos // max(len(chosen), 1)
+    else:
+        rows: list[npt.NDArray[np.bool_]] = []
+        monitor_nanos = 0
+        for ego in chosen:
+            dense, elapsed = monitor(ego)
+            rows.append(dense[ego])
+            monitor_nanos += elapsed
+        verdicts = np.zeros((scenario.locations, scenario.steps), dtype=bool)
+        for ego, row in zip(chosen, rows, strict=True):
+            verdicts[ego] = row
+        per_ego_nanos = monitor_nanos // max(len(chosen), 1)
+
+    horizon = expr.horizon()
+    valid_until = (
+        scenario.steps - 1
+        if not np.isfinite(horizon)
+        else max(scenario.steps - 1 - int(horizon), 0)
+    )
+
+    formula_size = len(list(expr.iter_subtree()))
+    records = [
+        RunRecord(
+            backend="moonlight",
+            scenario=scenario.name,
+            spec=spec_name,
+            ego=ego,
+            ego_name=scenario.name_of(ego),
+            locations=scenario.locations,
+            formula_size=formula_size,
+            # The automaton-side counters have no MoonLight counterpart; the
+            # backend column is what distinguishes a zero here from a measurement.
+            state_bound=0,
+            states_declared=0,
+            steps=scenario.steps,
+            verdict=bool(verdicts[ego, 0]),
+            build_nanos=build_nanos,
+            total_nanos=per_ego_nanos,
+            mean_nanos=per_ego_nanos / max(scenario.steps, 1),
+            p50_nanos=0.0,
+            p95_nanos=0.0,
+            p99_nanos=0.0,
+            max_nanos=0,
+            peak_nodes=0,
+            final_nodes=0,
+            peak_pending=0,
+            reach_calls=0,
+            escape_calls=0,
+            paths=0,
+            batched=batched,
+            peak_rss_bytes=peak_rss(),
+        )
+        for ego in chosen
+    ]
+    return records, MoonlightResult(
+        verdicts, valid_until, build_nanos, monitor_nanos, batched
+    )
+
+
+def _ego_dependent(
+    scenario: Scenario, variables: Sequence[str], egos: Sequence[Location]
+) -> bool:
+    """Whether the labelling changes with the ego.
+
+    Decided by comparing two egos' signals rather than by looking for a predicate
+    named like a marker, so a scenario is free to name its own.
+    """
+    if len(egos) < 2:
+        return False
+    first = scenario_to_inputs(scenario, egos[0], variables)[3]
+    second = scenario_to_inputs(scenario, egos[1], variables)[3]
+    return first != second
