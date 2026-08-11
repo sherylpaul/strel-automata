@@ -6,10 +6,11 @@ readme = "README.md"
 authors = [{ name = "Anand Balakrishnan", email = "anandbala1597@gmail.com" }]
 requires-python = ">=3.12"
 dependencies = [
-    "logic-asts>=1.8.2",
-    "networkx>=3.6.1",
-    "numpy>=2.5.2",
-    "pollywog",
+  "logic-asts>=1.8.2",
+  "moonlight>=0.3.1",
+  "networkx>=3.6.1",
+  "numpy>=2.5.2",
+  "pollywog",
 ]
 
 [build-system]
@@ -27,3 +28,4 @@ dev = [
   "types-networkx>=3.6.1.20260728",
   "zuban>=0.9.1",
 ]
+jdk = ["jdk4py>=25.0.2.1"]
