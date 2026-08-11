@@ -19,11 +19,11 @@ the two backends.
 
 MoonLight is a Java tool behind `pyjnius`, so a JVM has to be reachable before it
 is imported. Either have a JDK 21+ on the system and `JAVA_HOME` pointing at it
-(not at a JRE -- it needs `javac`), or install the `jdk` extra, which ships a
-runtime inside the virtual environment:
+(not at a JRE -- it needs `javac`), or install the `jdk` dependency group, which
+ships a runtime inside the virtual environment:
 
 ```shell
-uv sync --extra jdk
+uv sync --group jdk
 ```
 
 `bench/baselines/moonlight.py` sets `JAVA_HOME` from `jdk4py` when it is unset,
