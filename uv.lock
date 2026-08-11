@@ -452,7 +452,7 @@ jdk = [
 
 [package.metadata]
 requires-dist = [
-    { name = "logic-asts", specifier = ">=1.8.2" },
+    { name = "logic-asts", specifier = ">=1.8.3" },
     { name = "moonlight", specifier = ">=0.3.1" },
     { name = "networkx", specifier = ">=3.6.1" },
     { name = "numpy", specifier = ">=2.5.2" },
