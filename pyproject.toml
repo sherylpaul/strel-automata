@@ -1,0 +1,28 @@
+[project]
+name = "strel-automata"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [{ name = "Anand Balakrishnan", email = "anandbala1597@gmail.com" }]
+requires-python = ">=3.12"
+dependencies = [
+    "logic-asts>=1.8.2",
+    "networkx>=3.6.1",
+    "numpy>=2.5.2",
+    "pollywog",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.uv.sources]
+pollywog = { git = "https://git.anandb.dev/pollywog.git" }
+
+[dependency-groups]
+dev = [
+  "basedpyright>=1.39.9",
+  "ipython>=9.16.1",
+  "ruff>=0.16.2",
+  "zuban>=0.9.1",
+]
