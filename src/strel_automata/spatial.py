@@ -1,0 +1,190 @@
+"""Path enumeration for the spatial operators.
+
+``Reach`` and ``Escape`` are expanded by walking the graph and folding the value of
+their arguments over each path. Both folds are taken in the caller's
+:py:class:`~strel_automata.algebra.Algebra`, and both accept a ``negate`` flag that
+applies De Morgan by swapping the two folds and negating every leaf.
+"""
+
+from __future__ import annotations
+
+import math
+from collections import deque
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
+from typing import cast
+
+import networkx as nx
+from logic_asts.strel import Escape, Reach, STRELExpr
+
+from strel_automata.algebra import Algebra
+
+__all__ = [
+    "Location",
+    "SpatialModel",
+    "Valuation",
+    "bounded_simple_paths",
+    "expand_escape",
+    "expand_reach",
+]
+
+type Location = int
+"""A node of the spatial model."""
+
+# `nx.Graph` is not subscriptable at runtime; only the laziness of a PEP 695 alias
+# makes this legal. Typeshed versions disagree on whether it is generic at all.
+type SpatialModel = nx.Graph[Location]  # type: ignore[type-arg]
+"""One timestep's graph, with edge weights naming distances."""
+
+type Valuation[AP: Hashable, V] = Callable[[STRELExpr[AP], Location, bool], V]
+"""Evaluate a subexpression at a location, optionally negated."""
+
+
+def expand_reach[AP: Hashable, V](
+    algebra: Algebra[tuple[STRELExpr[AP], Location], V],
+    valuation: Valuation[AP, V],
+    graph: SpatialModel,
+    phi: Reach[AP],
+    loc: Location,
+    *,
+    dist_attr: str,
+    negate: bool = False,
+) -> V:
+    """Expand ``phi`` at ``loc``.
+
+    Folds over every path leaving ``loc`` whose length lies in ``phi.interval``: the
+    last location must satisfy ``phi.rhs`` and every earlier one ``phi.lhs``.
+    """
+    lower, upper = _bounds(phi)
+    attr = phi.dist_fn if phi.dist_fn is not None else dist_attr
+    outer, inner, done, result = _folds(algebra, negate=negate)
+
+    for edge_path in bounded_simple_paths(graph, loc, lower, upper, attr):
+        path = [loc, *(edge[1] for edge in edge_path)]
+        term = valuation(phi.rhs, path[-1], negate)
+        for earlier in reversed(path[:-1]):
+            term = inner(term, valuation(phi.lhs, earlier, negate))
+        result = outer(result, term)
+        if done(result):
+            break
+    return result
+
+
+def expand_escape[AP: Hashable, V](
+    algebra: Algebra[tuple[STRELExpr[AP], Location], V],
+    valuation: Valuation[AP, V],
+    graph: SpatialModel,
+    phi: Escape[AP],
+    loc: Location,
+    *,
+    dist_attr: str,
+    negate: bool = False,
+) -> V:
+    """Expand ``phi`` at ``loc``.
+
+    Folds over every path from ``loc`` to a location whose *shortest-path* distance
+    from ``loc`` lies in ``phi.interval``; every location on the path must satisfy
+    ``phi.arg``. The interval constrains the endpoints, not the path walked.
+    """
+    lower, upper = _bounds(phi)
+    attr = phi.dist_fn if phi.dist_fn is not None else dist_attr
+    outer, inner, done, result = _folds(algebra, negate=negate)
+
+    lengths = cast(
+        "Mapping[Location, float]",
+        nx.shortest_path_length(graph, source=loc, weight=attr),
+    )
+    targets = {node for node, dist in lengths.items() if lower <= dist <= upper}
+    if not targets:
+        return result
+
+    # `all_simple_paths` yields the single-node path [loc] when loc is itself a
+    # target, so the zero-distance case needs no seeding.
+    paths = cast(
+        "Iterable[list[Location]]",
+        nx.all_simple_paths(graph, source=loc, target=targets),
+    )
+    for path in paths:
+        term = valuation(phi.arg, path[0], negate)
+        for node in path[1:]:
+            term = inner(term, valuation(phi.arg, node, negate))
+        result = outer(result, term)
+        if done(result):
+            break
+    return result
+
+
+def bounded_simple_paths(
+    graph: SpatialModel,
+    source: Location,
+    lower: float,
+    upper: float,
+    dist_attr: str,
+) -> Iterator[list[tuple[Location, Location, float]]]:
+    """Every simple path leaving ``source`` whose length is within ``[lower, upper]``.
+
+    Paths are yielded as edge lists carrying each edge's weight, empty for the
+    zero-length path at ``source`` itself. Edge weights come from ``dist_attr``,
+    defaulting to ``1.0`` where the attribute is absent.
+
+    Adapted from ``networkx.all_simple_edge_paths`` to prune on cumulative distance.
+    """
+
+    def edges_from(node: Location) -> Iterable[tuple[Location, Location, float]]:
+        return graph.edges(node, data=dist_attr, default=1.0)
+
+    # Maps each node on the current path to the edge entering it and the cumulative
+    # distance so far. A dict for O(1) membership plus insertion order.
+    current: dict[Location | None, tuple[Location | None, Location, float] | None]
+    current = {None: None}
+
+    # Recursion as an explicit stack of outgoing-edge iterators, bootstrapped with a
+    # dummy edge into `source` so the zero-length path is considered too.
+    bootstrap: list[tuple[Location | None, Location, float]] = [(None, source, 0.0)]
+    stack: deque[Iterator[tuple[Location | None, Location, float]]]
+    stack = deque([iter(bootstrap)])
+
+    while stack:
+        next_edge = next((e for e in stack[-1] if e[1] not in current), None)
+        if next_edge is None:
+            stack.pop()
+            _ = current.popitem()
+            continue
+
+        previous, node, weight = next_edge
+        if previous is None:
+            length = 0.0
+        else:
+            entering = current[previous]
+            length = (entering[2] if entering is not None else 0.0) + weight
+
+        if lower <= length <= upper:
+            # The first two entries are the bootstrap dummies.
+            yield cast(
+                "list[tuple[Location, Location, float]]",
+                [*current.values(), next_edge][2:],
+            )
+
+        if length <= upper and (graph.nodes - current.keys() - {node}):
+            current[node] = (previous, node, length)
+            stack.append(iter(edges_from(node)))
+
+
+def _bounds[AP: Hashable](phi: Reach[AP] | Escape[AP]) -> tuple[float, float]:
+    """The distance interval as a closed pair, unbounded ends filled in."""
+    interval = phi.interval
+    lower = interval.start if interval.start is not None else 0.0
+    upper = interval.end if interval.end is not None else math.inf
+    return lower, upper
+
+
+def _folds[Q: Hashable, V](
+    algebra: Algebra[Q, V], *, negate: bool
+) -> tuple[Callable[[V, V], V], Callable[[V, V], V], Callable[[V], bool], V]:
+    """The accumulator, combiner, short-circuit test and identity for a fold.
+
+    Negating a disjunction of conjunctions gives a conjunction of disjunctions, so
+    the two folds swap and the identity and short-circuit swap with them.
+    """
+    if negate:
+        return algebra.meet, algebra.join, algebra.is_bottom, algebra.top
+    return algebra.join, algebra.meet, algebra.is_top, algebra.bottom

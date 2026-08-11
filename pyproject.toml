@@ -24,5 +24,6 @@ dev = [
   "basedpyright>=1.39.9",
   "ipython>=9.16.1",
   "ruff>=0.16.2",
+  "types-networkx>=3.6.1.20260728",
   "zuban>=0.9.1",
 ]
