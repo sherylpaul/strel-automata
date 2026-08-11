@@ -1,4 +1,4 @@
-STREL/verdict/
+results/
 # Created by https://www.toptal.com/developers/gitignore/api/python,vim,jetbrains,visualstudiocode,macos,linux,windows
 # Edit at https://www.toptal.com/developers/gitignore?templates=python,vim,jetbrains,visualstudiocode,macos,linux,windows
 
@@ -137,7 +137,8 @@ fabric.properties
 .LSOverride
 
 # Icon must end with two \r
-Icon
+Icon
+
 
 # Thumbnails
 ._*

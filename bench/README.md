@@ -2,6 +2,8 @@
 
 ```shell
 python -m bench.run --out results/                  # every spec, both datasets
+python -m bench.run --backend both --out results/   # add the MoonLight baseline
+python -m bench.compare --out results/ --spatial    # agreement and ground truth
 python -m bench.run --suite sweep --out results/    # one parameter at a time
 python -m bench.run --all-egos --emit-steps         # every ego, per-step rows
 ```
@@ -46,6 +48,13 @@ which nothing here labels.
 `Scenario.check_dynamic` raises `DegenerateTrace`
 if the graph is identical at every timestep;
 `trajectory_scenario` calls it on construction.
+
+## Baselines
+
+`--backend {automaton,moonlight,both}` picks the monitor; rows carry a
+`backend` column. `bench/compare.py` reports where the two disagree and checks
+each against an independent enumeration of simple paths. See
+`bench/baselines/README.md`.
 
 ## Sweeps
 
