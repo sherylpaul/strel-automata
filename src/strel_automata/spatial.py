@@ -14,6 +14,7 @@ from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
 from typing import cast
 
 import networkx as nx
+from logic_asts.spec import Expr
 from logic_asts.strel import Escape, Reach, STRELExpr
 
 from strel_automata.algebra import Algebra
@@ -21,6 +22,7 @@ from strel_automata.algebra import Algebra
 __all__ = [
     "Location",
     "SpatialModel",
+    "State",
     "Valuation",
     "bounded_simple_paths",
     "expand_escape",
@@ -30,9 +32,12 @@ __all__ = [
 type Location = int
 """A node of the spatial model."""
 
+type State = tuple[Expr, Location]
+"""An automaton state: a pending obligation, at a location."""
+
 # `nx.Graph` is not subscriptable at runtime; only the laziness of a PEP 695 alias
-# makes this legal. Typeshed versions disagree on whether it is generic at all.
-type SpatialModel = nx.Graph[Location]  # type: ignore[type-arg]
+# makes this legal.
+type SpatialModel = nx.Graph[Location]
 """One timestep's graph, with edge weights naming distances."""
 
 type Valuation[AP: Hashable, V] = Callable[[STRELExpr[AP], Location, bool], V]
@@ -40,7 +45,7 @@ type Valuation[AP: Hashable, V] = Callable[[STRELExpr[AP], Location, bool], V]
 
 
 def expand_reach[AP: Hashable, V](
-    algebra: Algebra[tuple[STRELExpr[AP], Location], V],
+    algebra: Algebra[State, V],
     valuation: Valuation[AP, V],
     graph: SpatialModel,
     phi: Reach[AP],
@@ -70,7 +75,7 @@ def expand_reach[AP: Hashable, V](
 
 
 def expand_escape[AP: Hashable, V](
-    algebra: Algebra[tuple[STRELExpr[AP], Location], V],
+    algebra: Algebra[State, V],
     valuation: Valuation[AP, V],
     graph: SpatialModel,
     phi: Escape[AP],
