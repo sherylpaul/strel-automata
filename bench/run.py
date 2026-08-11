@@ -1,0 +1,237 @@
+"""Run the benchmark suite and write the results.
+
+Usage::
+
+    python -m bench.run --out results/
+    python -m bench.run --suite sweep --out results/
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import platform
+import sys
+from collections.abc import Iterator, Sequence
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+from logic_asts.base import Not, Variable
+from logic_asts.strel import STRELExpr
+
+from bench.measure import RunRecord, RunResult, StepRecord, measure_run
+from bench.scenarios import Scenario, trajectory_scenario
+from strel_automata import (
+    establish_communication,
+    mutual_reach,
+    reach_avoid,
+    reachable_from_goal,
+)
+from strel_automata.data import Dimension
+
+TRAJECTORY_ROOT = Path("trajectory_data")
+
+type SpecSet = list[tuple[str, STRELExpr[str]]]
+
+
+def default_specs() -> SpecSet:
+    """The specifications the trajectory data can label.
+
+    ``reach_avoid`` is included even though nothing here labels ``obstacle``; the
+    runner skips it and says so, which is the intended way to notice.
+    """
+    return [
+        ("phi1_establish_communication", establish_communication()),
+        ("phi2_reach_avoid", reach_avoid()),
+        ("reachable_from_goal", reachable_from_goal(3)),
+        ("mutual_reach", mutual_reach(3, 2)),
+    ]
+
+
+def _iter_jobs(
+    scenarios: Sequence[tuple[Scenario, SpecSet]], egos: int | None
+) -> Iterator[tuple[Scenario, str, STRELExpr[str], int]]:
+    for scenario, specs in scenarios:
+        chosen = scenario.egos if egos is None else scenario.egos[:egos]
+        for name, expr in specs:
+            atoms: Iterator[Variable[str] | Not[Any]] = expr.atomic_predicates(
+                assume_nnf=False
+            )
+            needed: set[str] = {
+                str(atom.name) for atom in atoms if isinstance(atom, Variable)
+            }
+            if missing := needed - scenario.predicates:
+                print(
+                    f"skip: {scenario.name} cannot label {sorted(missing)} for {name}",
+                    file=sys.stderr,
+                )
+                continue
+            for ego in chosen:
+                yield scenario, name, expr, ego
+
+
+def build_main_suite(args: argparse.Namespace) -> list[tuple[Scenario, SpecSet]]:
+    """Every specification against both trajectory datasets."""
+    dimensions: tuple[Dimension, ...] = ("2D", "3D")
+    return [
+        (
+            trajectory_scenario(
+                args.trajectory_root, dimension, args.run, max_steps=args.max_steps
+            ),
+            default_specs(),
+        )
+        for dimension in dimensions
+    ]
+
+
+def build_sweep_suite(args: argparse.Namespace) -> list[tuple[Scenario, SpecSet]]:
+    """Vary one parameter at a time, holding the trace fixed.
+
+    The bounded-interval horizon, the hop bound, and the number of locations, each
+    being the cost driver behind a different term of the size bound.
+    """
+    horizon_specs: SpecSet = [
+        (f"establish_comms_horizon{h}", establish_communication(horizon=h))
+        for h in (1, 5, 10, 25, 50, 100)
+    ]
+    hop_specs: SpecSet = [
+        (f"reachable_from_goal_hops{k}", reachable_from_goal(k))
+        for k in (2, 3, 4, 5, 6)
+    ]
+
+    base = trajectory_scenario(
+        args.trajectory_root, "2D", args.run, max_steps=args.max_steps
+    )
+    scenarios: list[tuple[Scenario, SpecSet]] = [(base, horizon_specs)]
+
+    # |L| sweep: restrict the 2D data to a prefix of its agents, which varies the
+    # location count without touching the dynamics.
+    for agents in (10, 25, 50, 100):
+        trimmed = Scenario(
+            name=f"2D_L{agents}",
+            graphs=[g.subgraph(range(agents)).copy() for g in base.graphs],
+            locations=agents,
+            make_label_fn=base.make_label_fn,
+            egos=list(range(min(agents, 5))),
+            dist_attr=base.dist_attr,
+            predicates=base.predicates,
+        )
+        scenarios.append((trimmed, hop_specs))
+    return scenarios
+
+
+def write_outputs(
+    out: Path,
+    records: list[RunRecord],
+    steps: list[StepRecord],
+    meta: dict[str, object],
+) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+
+    runs_csv = out / "runs.csv"
+    with runs_csv.open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(records[0].as_dict()))
+        writer.writeheader()
+        for record in records:
+            writer.writerow(record.as_dict())
+
+    if steps:
+        with (out / "steps.csv").open("w", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=list(asdict(steps[0])))
+            writer.writeheader()
+            for step in steps:
+                writer.writerow(asdict(step))
+
+    summary = {
+        "meta": meta,
+        "runs": [record.as_dict() for record in records],
+    }
+    (out / "summary.json").write_text(json.dumps(summary, indent=2))
+    print(f"wrote {runs_csv} ({len(records)} runs)")
+
+
+def summarise(records: list[RunRecord]) -> None:
+    """Print the table the paper reports, grouped by scenario and specification."""
+    header = (
+        f"{'scenario':<12} {'spec':<30} {'|L|':>4} {'steps':>6} {'egos':>5} "
+        f"{'s/step':>10} {'p99 s':>10} {'s/trace':>10} {'|Q|':>6} {'bound':>7} "
+        f"{'paths':>9} {'sat':>5}"
+    )
+    print("\n" + header)
+    print("-" * len(header))
+
+    groups: dict[tuple[str, str], list[RunRecord]] = {}
+    for record in records:
+        groups.setdefault((record.scenario, record.spec), []).append(record)
+
+    for (scenario, spec), group in groups.items():
+        n = len(group)
+        per_step = sum(r.mean_nanos for r in group) / n * 1e-9
+        p99 = max(r.p99_nanos for r in group) * 1e-9
+        per_trace = sum(r.total_nanos for r in group) * 1e-9
+        sat = sum(r.verdict for r in group)
+        print(
+            f"{scenario:<12} {spec:<30} {group[0].locations:>4} {group[0].steps:>6} "
+            f"{n:>5} {per_step:>10.3e} {p99:>10.3e} {per_trace:>10.3e} "
+            f"{max(r.states_declared for r in group):>6} {group[0].state_bound:>7} "
+            f"{sum(r.paths for r in group):>9} {sat:>3}/{n:<2}"
+        )
+    print(
+        "\ns/trace is the sum over egos of that ego's summed step times; s/step is the"
+        "\nmean over egos of that ego's mean step time. Both come from the same pass,"
+        "\nso s/trace == s/step * steps * egos exactly."
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, default=Path("results"))
+    parser.add_argument("--suite", choices=("main", "sweep"), default="main")
+    parser.add_argument("--trajectory-root", type=Path, default=TRAJECTORY_ROOT)
+    parser.add_argument("--run", type=int, default=1, help="trajectory run index")
+    parser.add_argument("--max-steps", type=int, default=200)
+    parser.add_argument("--egos", type=int, default=5, help="egos per scenario")
+    parser.add_argument("--all-egos", action="store_true")
+    parser.add_argument("--emit-steps", action="store_true", help="per-step CSV too")
+    args = parser.parse_args(argv)
+
+    builder = build_main_suite if args.suite == "main" else build_sweep_suite
+    scenarios = builder(args)
+    egos = None if args.all_egos else args.egos
+
+    records: list[RunRecord] = []
+    steps: list[StepRecord] = []
+    for scenario, name, expr, ego in _iter_jobs(scenarios, egos):
+        result: RunResult = measure_run(
+            scenario, name, expr, ego, collect_steps=args.emit_steps
+        )
+        records.append(result.record)
+        steps.extend(result.steps)
+        print(
+            f"  {scenario.name:<12} {name:<32} ego={scenario.name_of(ego):<10} "
+            f"{result.record.seconds_per_step:.3e} s/step  "
+            f"|Q|={result.record.states_declared}",
+            flush=True,
+        )
+
+    if not records:
+        print("no runs produced", file=sys.stderr)
+        return 1
+
+    meta: dict[str, object] = {
+        "suite": args.suite,
+        "python": sys.version.split()[0],
+        "platform": platform.platform(),
+        "processor": platform.processor(),
+        "max_steps": args.max_steps,
+        "egos": egos,
+    }
+    write_outputs(args.out, records, steps, meta)
+    summarise(records)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
