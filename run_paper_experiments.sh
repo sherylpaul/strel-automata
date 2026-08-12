@@ -143,21 +143,21 @@ queue "per-step / 2D run 1" steps-2d \
 # MoonLight monitors every specification, unbounded included, so these are the
 # whole comparison rather than a subset of it.
 queue "moonlight / cheap specs" moonlight \
-  "$(cmd run --runs 1-10 --egos "$EGOS" --specs "$CHEAP" --backend both \
+  "$(cmd run --runs "$RUNS" --egos "$EGOS" --specs "$CHEAP" --backend both \
        --path-budget "$BUDGET" --moonlight-timeout "$TIMEOUT" \
        --out "$OUT/moonlight") \
-   && $(cmd compare --runs 1-10 --specs "$CHEAP" --spatial --spatial-steps 12 \
+   && $(cmd compare --runs "$RUNS" --specs "$CHEAP" --spatial --spatial-steps 12 \
        --out "$OUT/moonlight")"
 queue "moonlight / phi1" moonlight-phi1 \
-  "$(cmd run --runs 1-10 --egos "$EGOS" --specs "$PHI1" --backend both \
+  "$(cmd run --runs "$RUNS" --egos "$EGOS" --specs "$PHI1" --backend both \
        --path-budget "$BUDGET" --moonlight-timeout "$TIMEOUT" \
        --out "$OUT/moonlight-phi1") \
-   && $(cmd compare --runs 1-10 --specs "$PHI1" --out "$OUT/moonlight-phi1")"
+   && $(cmd compare --runs "$RUNS" --specs "$PHI1" --out "$OUT/moonlight-phi1")"
 queue "moonlight / lattice" moonlight-lattice \
-  "$(cmd run --runs 1-10 --egos "$EGOS" --specs "$CHEAP" --backend both \
+  "$(cmd run --runs "$RUNS" --egos "$EGOS" --specs "$CHEAP" --backend both \
        --algebra lattice --path-budget "$BUDGET" --moonlight-timeout "$TIMEOUT" \
        --out "$OUT/moonlight-lattice") \
-   && $(cmd compare --runs 1-10 --specs "$CHEAP" --algebra lattice \
+   && $(cmd compare --runs "$RUNS" --specs "$CHEAP" --algebra lattice \
        --out "$OUT/moonlight-lattice")"
 queue "moonlight / swarmlab" moonlight-swarmlab \
   "$(cmd run --suite swarmlab --runs 1-5 --all-egos --backend both \
