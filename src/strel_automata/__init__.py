@@ -44,10 +44,12 @@ from strel_automata.spatial import (
     expand_reach,
 )
 from strel_automata.specs import (
+    escape_cluster,
     establish_communication,
     mutual_reach,
     reach_avoid,
     reachable_from_goal,
+    surround,
 )
 from strel_automata.spltl import check_spltl, to_spltl
 
@@ -68,6 +70,7 @@ __all__ = [
     "bounded_simple_paths",
     "build_graphs",
     "check_spltl",
+    "escape_cluster",
     "establish_communication",
     "expand_escape",
     "expand_reach",
@@ -77,5 +80,6 @@ __all__ = [
     "negated",
     "reach_avoid",
     "reachable_from_goal",
+    "surround",
     "to_spltl",
 ]

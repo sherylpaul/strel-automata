@@ -22,12 +22,14 @@ from logic_asts.base import Not, Variable
 from logic_asts.strel import STRELExpr
 
 from bench.measure import RunRecord, RunResult, StepRecord, measure_run
-from bench.scenarios import Scenario, trajectory_scenario
+from bench.scenarios import DegenerateTrace, Scenario, trajectory_scenario
 from strel_automata import (
+    escape_cluster,
     establish_communication,
     mutual_reach,
     reach_avoid,
     reachable_from_goal,
+    surround,
 )
 from strel_automata.data import Dimension
 
@@ -39,18 +41,53 @@ TRAJECTORY_ROOT = Path("trajectory_data")
 type SpecSet = list[tuple[str, STRELExpr[str]]]
 
 
-def default_specs() -> SpecSet:
+def default_specs(steps: int) -> SpecSet:
     """The specifications the trajectory data can label.
 
-    ``reach_avoid`` is included even though nothing here labels ``obstacle``; the
-    runner skips it and says so, which is the intended way to notice.
+    ``escape_cluster`` and ``surround`` appear twice. The unbounded form is the cost
+    measurement, and MoonLight refuses it for want of a finite horizon. The bounded
+    form is the same property with the always cut to ``steps - 1``, which spans the
+    whole trace: over a trace this length the two agree, but the bounded one has a
+    finite horizon and so is the one both monitors can be compared on.
+
+    The bounded form is not free. A bounded interval unrolls into one state per step
+    where an unbounded always needs only one, which is a cost worth reporting rather
+    than hiding.
+
+    :param steps: the length of the trace these will be monitored against.
     """
+    horizon = max(steps - 1, 1)
     return [
         ("phi1_establish_communication", establish_communication()),
         ("phi2_reach_avoid", reach_avoid()),
         ("reachable_from_goal", reachable_from_goal(3)),
         ("mutual_reach", mutual_reach(3, 2)),
+        ("escape_cluster", escape_cluster()),
+        ("surround", surround()),
+        ("escape_cluster_bounded", escape_cluster(horizon=horizon)),
+        ("surround_bounded", surround(horizon=horizon)),
     ]
+
+
+def parse_runs(spec: str) -> list[int]:
+    """Expand a run selection like ``1``, ``1-100`` or ``1-5,20,40-42``."""
+    runs: list[int] = []
+    for piece in spec.split(","):
+        piece = piece.strip()
+        if not piece:
+            continue
+        if "-" in piece.lstrip("-"):
+            lo, _, hi = piece.partition("-")
+            start, end = int(lo), int(hi)
+            if end < start:
+                raise ValueError(f"run range {piece!r} ends before it starts")
+            runs.extend(range(start, end + 1))
+        else:
+            runs.append(int(piece))
+    if not runs:
+        raise ValueError(f"no runs selected by {spec!r}")
+    # Duplicates would double-weight a run in the aggregate.
+    return sorted(dict.fromkeys(runs))
 
 
 def _iter_specs(
@@ -80,17 +117,25 @@ def _iter_specs(
 
 
 def build_main_suite(args: argparse.Namespace) -> list[tuple[Scenario, SpecSet]]:
-    """Every specification against both trajectory datasets."""
+    """Every specification against both trajectory datasets, for every run.
+
+    Each run is its own scenario, named for its index, so the aggregate over runs is
+    taken downstream rather than being baked into a record.
+    """
     dimensions: tuple[Dimension, ...] = ("2D", "3D")
-    return [
-        (
-            trajectory_scenario(
-                args.trajectory_root, dimension, args.run, max_steps=args.max_steps
-            ),
-            default_specs(),
-        )
-        for dimension in dimensions
-    ]
+    suite: list[tuple[Scenario, SpecSet]] = []
+    for index in args.runs:
+        for dimension in dimensions:
+            try:
+                scenario = trajectory_scenario(
+                    args.trajectory_root, dimension, index, max_steps=args.max_steps
+                )
+            except DegenerateTrace as err:
+                # One unusable run must not take the other 99 with it.
+                print(f"skip: {err}", file=sys.stderr)
+                continue
+            suite.append((scenario, default_specs(scenario.steps)))
+    return suite
 
 
 def build_sweep_suite(args: argparse.Namespace) -> list[tuple[Scenario, SpecSet]]:
@@ -98,6 +143,9 @@ def build_sweep_suite(args: argparse.Namespace) -> list[tuple[Scenario, SpecSet]
 
     The bounded-interval horizon, the hop bound, and the number of locations, each
     being the cost driver behind a different term of the size bound.
+
+    The trace is held fixed, so this uses the first selected run only; varying the
+    run as well would confound the parameter being swept.
     """
     horizon_specs: SpecSet = [
         (f"establish_comms_horizon{h}", establish_communication(horizon=h))
@@ -109,7 +157,7 @@ def build_sweep_suite(args: argparse.Namespace) -> list[tuple[Scenario, SpecSet]
     ]
 
     base = trajectory_scenario(
-        args.trajectory_root, "2D", args.run, max_steps=args.max_steps
+        args.trajectory_root, "2D", args.runs[0], max_steps=args.max_steps
     )
     scenarios: list[tuple[Scenario, SpecSet]] = [(base, horizon_specs)]
 
@@ -215,7 +263,25 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--suite", choices=("main", "sweep"), default="main")
     parser.add_argument("--trajectory-root", type=Path, default=TRAJECTORY_ROOT)
     parser.add_argument("--run", type=int, default=1, help="trajectory run index")
+    parser.add_argument(
+        "--runs",
+        default=None,
+        help="run selection like 1-100 or 1-5,20; overrides --run",
+    )
     parser.add_argument("--max-steps", type=int, default=200)
+    parser.add_argument(
+        "--path-budget",
+        type=int,
+        default=0,
+        help="paths one transition may enumerate; 0 for unlimited",
+    )
+    parser.add_argument(
+        "--moonlight-timeout",
+        type=float,
+        default=None,
+        help="wall-clock seconds per MoonLight call; a liveness guard only, not"
+        " comparable to --path-budget",
+    )
     parser.add_argument("--egos", type=int, default=5, help="egos per scenario")
     parser.add_argument("--all-egos", action="store_true")
     parser.add_argument(
@@ -224,35 +290,70 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--emit-steps", action="store_true", help="per-step CSV too")
     args = parser.parse_args(argv)
 
+    try:
+        args.runs = parse_runs(args.runs) if args.runs else [args.run]
+    except ValueError as err:
+        parser.error(str(err))
+
     builder = build_main_suite if args.suite == "main" else build_sweep_suite
     scenarios = builder(args)
     egos = None if args.all_egos else args.egos
+    budget = args.path_budget or None
 
     backends = ("automaton", "moonlight") if args.backend == "both" else (args.backend,)
     records: list[RunRecord] = []
     steps: list[StepRecord] = []
+    # A MoonLight timeout abandons a JVM call that keeps running, so every later
+    # timing in this process is suspect. Stop measuring that scenario rather than
+    # report numbers taken against a competing thread.
+    poisoned: set[str] = set()
     for scenario, name, expr, chosen in _iter_specs(scenarios, egos):
         if "automaton" in backends:
+            aborted = 0
             for ego in chosen:
                 result: RunResult = measure_run(
-                    scenario, name, expr, ego, collect_steps=args.emit_steps
+                    scenario,
+                    name,
+                    expr,
+                    ego,
+                    collect_steps=args.emit_steps,
+                    path_budget=budget,
                 )
+                aborted += result.record.outcome != "ok"
                 records.append(result.record)
                 steps.extend(result.steps)
+            note = f"  {aborted}/{len(chosen)} over budget" if aborted else ""
             print(
                 f"  automaton {scenario.name:<10} {name:<32} "
                 f"{records[-1].seconds_per_step:.3e} s/step  "
-                f"|Q|={records[-1].states_declared}",
+                f"|Q|={records[-1].states_declared}{note}",
                 flush=True,
             )
         if "moonlight" in backends:
             from bench.baselines.moonlight import (
                 MoonlightNoVerdict,
+                MoonlightTimeout,
                 measure_moonlight,
             )
 
+            if scenario.name in poisoned:
+                print(
+                    f"skip: {scenario.name} {name}: after an earlier timeout",
+                    file=sys.stderr,
+                )
+                continue
             try:
-                ml_records, ml = measure_moonlight(scenario, name, expr, egos=chosen)
+                ml_records, ml = measure_moonlight(
+                    scenario,
+                    name,
+                    expr,
+                    egos=chosen,
+                    timeout_seconds=args.moonlight_timeout,
+                )
+            except MoonlightTimeout as err:
+                poisoned.add(scenario.name)
+                print(f"timeout: {scenario.name} {name}: {err}", file=sys.stderr)
+                continue
             except MoonlightNoVerdict as err:
                 print(f"skip: {scenario.name} {name}: {err}", file=sys.stderr)
                 continue
@@ -277,6 +378,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "processor": platform.processor(),
         "max_steps": args.max_steps,
         "egos": egos,
+        "runs": args.runs,
+        "path_budget": args.path_budget,
+        "moonlight_timeout": args.moonlight_timeout,
     }
     write_outputs(args.out, records, steps, meta)
     summarise(records)

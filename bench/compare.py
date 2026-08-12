@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
+import networkx as nx
 import numpy as np
 import numpy.typing as npt
 from logic_asts.base import And, Not, Or, Variable
@@ -31,7 +32,7 @@ from logic_asts.spec import Expr
 from logic_asts.strel import Escape, Everywhere, Reach, Somewhere, STRELExpr
 
 from bench.measure import measure_run
-from bench.run import build_main_suite, default_specs
+from bench.run import build_main_suite, default_specs, parse_runs
 from bench.scenarios import Scenario
 from strel_automata.spatial import SpatialModel
 
@@ -146,12 +147,62 @@ def evaluate_spatial(
                 )
             case Reach(lhs=lhs, rhs=rhs, interval=interval, dist_fn=fn):
                 return _reach(rec(lhs), rec(rhs), graph, interval, fn or dist_attr)
+            case Escape(arg=arg, interval=interval, dist_fn=fn):
+                return _escape(rec(arg), graph, interval, fn or dist_attr)
             case _:
                 raise NotInstantaneous(
                     f"compare: no ground truth for {type(node).__name__}"
                 )
 
     return rec(expr)
+
+
+def _escape(
+    arg: npt.NDArray[np.bool_],
+    graph: SpatialModel,
+    interval: object,
+    attr: str,
+) -> npt.NDArray[np.bool_]:
+    """``escape[d1,d2] arg`` at every location.
+
+    Holds when some path of ``arg`` locations leads from the source to a location
+    whose *shortest-path* distance from the source lies in the interval. The
+    interval constrains the endpoints only, not the route walked, so the distance is
+    measured in the whole graph while the route is confined to ``arg``.
+
+    Asking only whether such a location is reachable within the ``arg``-induced
+    subgraph is enough: any walk collapses to a simple path over the same nodes.
+    That is deliberately not how the automaton does it, which is the point of a
+    reference implementation.
+    """
+    lower = float(getattr(interval, "start", None) or 0.0)
+    end = getattr(interval, "end", None)
+    upper = float("inf") if end is None else float(end)
+
+    out = np.zeros(len(arg), dtype=bool)
+    for source in range(len(arg)):
+        if not arg[source]:
+            continue
+        lengths = cast(
+            "Mapping[int, float]",
+            nx.shortest_path_length(graph, source=source, weight=attr),
+        )
+        targets = {n for n, d in lengths.items() if lower <= float(d) <= upper}
+        if not targets:
+            continue
+
+        # Flood the arg-induced subgraph outwards from the source.
+        seen = {source}
+        frontier = [source]
+        while frontier and not (seen & targets):
+            node = frontier.pop()
+            for _, raw in graph.edges([node]):
+                nxt = int(raw)
+                if nxt not in seen and arg[nxt]:
+                    seen.add(nxt)
+                    frontier.append(nxt)
+        out[source] = bool(seen & targets)
+    return out
 
 
 def _reach(
@@ -331,6 +382,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, default=Path("results"))
     parser.add_argument("--trajectory-root", type=Path, default=Path("trajectory_data"))
     parser.add_argument("--run", type=int, default=1)
+    parser.add_argument(
+        "--runs",
+        default=None,
+        help="run selection like 1-100 or 1-5,20; overrides --run",
+    )
     parser.add_argument("--max-steps", type=int, default=None)
     parser.add_argument(
         "--spatial", action="store_true", help="also check spatial subformulas"
@@ -339,6 +395,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--spatial-steps", type=int, default=12, help="timesteps to check"
     )
     args = parser.parse_args(argv)
+
+    try:
+        args.runs = parse_runs(args.runs) if args.runs else [args.run]
+    except ValueError as err:
+        parser.error(str(err))
 
     runs = args.out / "runs.csv"
     if runs.is_file():
@@ -352,7 +413,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         suite = build_main_suite(args)
         agreements: list[Agreement] = []
         for scenario, _ in suite:
-            for name, expr in default_specs():
+            for name, expr in default_specs(scenario.steps):
                 atoms = {
                     str(n.name) for n in expr.iter_subtree() if isinstance(n, Variable)
                 }
