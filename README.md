@@ -63,5 +63,6 @@ python -m bench.generate --dim 3D --out trajectory_data
 
 `runs.csv` holds one row per scenario x specification x ego x backend;
 `--emit-steps` adds a row per timestep.
-See `bench/README.md` for the columns and the timing method,
+See `bench/README.md` for the columns, the timing method,
+which column supports which claim in the paper, and what not to report;
 and `bench/baselines/README.md` for the MoonLight setup.
