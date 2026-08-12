@@ -155,7 +155,11 @@ def build_main_suite(args: argparse.Namespace) -> list[tuple[Scenario, SpecSet]]
         for dimension in dimensions:
             try:
                 scenario = trajectory_scenario(
-                    args.trajectory_root, dimension, index, max_steps=args.max_steps
+                    args.trajectory_root,
+                    dimension,
+                    index,
+                    max_steps=args.max_steps,
+                    quantitative=args.algebra == "lattice",
                 )
             except DegenerateTrace as err:
                 # One unusable run must not take the other 99 with it.
@@ -210,7 +214,11 @@ def build_sweep_suite(args: argparse.Namespace) -> list[tuple[Scenario, SpecSet]
     ]
 
     base = trajectory_scenario(
-        args.trajectory_root, "2D", args.runs[0], max_steps=args.max_steps
+        args.trajectory_root,
+        "2D",
+        args.runs[0],
+        max_steps=args.max_steps,
+        quantitative=args.algebra == "lattice",
     )
     scenarios: list[tuple[Scenario, SpecSet]] = [(base, horizon_specs)]
 
@@ -316,6 +324,64 @@ def summarise(records: list[RunRecord]) -> None:
     )
 
 
+def summarise_budget(records: list[RunRecord]) -> None:
+    """Where enumeration refused to finish, and how much it had bought first.
+
+    A refusal is a measurement rather than a failure: it is the reproducible point
+    at which path enumeration stops being viable, so what matters is which
+    specification refused, how far into the trace it got, and how many paths that
+    cost. Printed only when something refused.
+    """
+    refused = [r for r in records if r.outcome != "ok"]
+    if not refused:
+        return
+
+    budgets = sorted({r.path_budget for r in refused})
+    allowance = f"{budgets[0]}" if len(budgets) == 1 else f"{budgets[0]}-{budgets[-1]}"
+    title = f"Budget refusals ({allowance} paths per transition)"
+    print(f"\n{title}")
+    print("-" * len(title))
+
+    header = (
+        f"{'scenario':<12} {'spec':<30} {'refused':>9} "
+        f"{'steps reached':>22} {'paths spent':>22}"
+    )
+    print(header)
+    print(f"{'':<12} {'':<30} {'':>9} {'min/p50/max':>22} {'min/p50/max':>22}")
+
+    attempted: dict[tuple[str, str], int] = {}
+    for record in records:
+        attempted[record.scenario, record.spec] = (
+            attempted.get((record.scenario, record.spec), 0) + 1
+        )
+
+    groups: dict[tuple[str, str], list[RunRecord]] = {}
+    for record in refused:
+        groups.setdefault((record.scenario, record.spec), []).append(record)
+
+    for (scenario, spec), group in sorted(groups.items()):
+        steps = sorted(r.steps for r in group)
+        paths = sorted(r.paths for r in group)
+
+        def spread(values: list[int]) -> str:
+            middle = values[len(values) // 2]
+            return f"{values[0]}/{middle}/{values[-1]}"
+
+        print(
+            f"{scenario:<12} {spec:<30} "
+            f"{len(group):>4}/{attempted[scenario, spec]:<4} "
+            f"{spread(steps):>22} {spread(paths):>22}"
+        )
+
+    total = sum(len(g) for g in groups.values())
+    print(
+        f"\n{total} of {len(records)} runs refused, across {len(groups)}"
+        f" (scenario, specification) pairs."
+        "\nsteps reached counts the timesteps completed before the refusal, so a"
+        "\nsmall number means the specification became unviable early in the trace."
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=Path("results"))
@@ -323,6 +389,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--suite", choices=("main", "sweep", "swarmlab"), default="main"
     )
     parser.add_argument("--trajectory-root", type=Path, default=TRAJECTORY_ROOT)
+    parser.add_argument(
+        "--algebra",
+        choices=("boolean", "lattice"),
+        default="boolean",
+        help="monitor Boolean verdicts, or max-min robustness over the reals",
+    )
     parser.add_argument("--run", type=int, default=1, help="trajectory run index")
     parser.add_argument(
         "--runs",
@@ -389,6 +461,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     ego,
                     collect_steps=args.emit_steps,
                     path_budget=budget,
+                    quantitative=args.algebra == "lattice",
                 )
                 aborted += result.record.outcome != "ok"
                 records.append(result.record)
@@ -420,6 +493,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     expr,
                     egos=chosen,
                     timeout_seconds=args.moonlight_timeout,
+                    quantitative=args.algebra == "lattice",
                 )
             except MoonlightTimeout as err:
                 poisoned.add(scenario.name)
@@ -443,6 +517,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     meta: dict[str, object] = {
         "suite": args.suite,
+        "algebra": args.algebra,
         "backend": args.backend,
         "python": sys.version.split()[0],
         "platform": platform.platform(),
@@ -455,6 +530,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     }
     write_outputs(args.out, records, steps, meta)
     summarise(records)
+    summarise_budget(records)
     return 0
 
 

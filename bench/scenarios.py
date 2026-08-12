@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -83,8 +84,10 @@ class Scenario:
         # Any ego will do: a marker predicate is constant over the trace for a fixed
         # ego, so it contributes nothing either way.
         label_fn = self.make_label_fn(self.egos[0])
+        # A quantitative label is a margin, so satisfaction is its sign rather than
+        # its truthiness: -inf is truthy and 0.0 is not.
         labels = tuple(
-            frozenset(loc for loc in graph.nodes if label_fn(graph, loc, ap))
+            frozenset(loc for loc in graph.nodes if float(label_fn(graph, loc, ap)) > 0)
             for ap in sorted(self.predicates)
         )
         return edges, labels
@@ -112,6 +115,7 @@ def trajectory_scenario(
     max_steps: int | None = None,
     adjacency: str = "G_sense",
     stations: int = 2,
+    quantitative: bool = False,
 ) -> Scenario:
     """Build a scenario from the trajectory data.
 
@@ -133,6 +137,10 @@ def trajectory_scenario(
     :param stations: how many agents, counting from index 0, also act as ground
         stations. Every agent is a ``drone``; a connectivity specification needs
         some of them to be a ``groundstation`` as well.
+    :param quantitative: label with margins rather than booleans, for the lattice
+        algebra. ``goal`` and ``obstacle`` carry a signed distance in position
+        units; the marker predicates are a hard fact with no natural magnitude and
+        take the lattice bounds, so they never decide a max-min value.
     :raises DegenerateTrace: if the resulting trace never changes.
     """
     folder = Path(root) / dimension
@@ -166,18 +174,25 @@ def trajectory_scenario(
             graph.nodes[loc]["dist_to_obstacle"] = float(np.hypot(*offset))
 
     def make_label_fn(ego: Location) -> LabelFn[str]:
-        def label_fn(graph: SpatialModel, loc: Location, ap: str) -> bool:
+        def marker(held: bool) -> bool | float:
+            if not quantitative:
+                return held
+            return math.inf if held else -math.inf
+
+        def label_fn(graph: SpatialModel, loc: Location, ap: str) -> bool | float:
             match ap:
                 case "goal":
-                    return graph.nodes[loc]["dist_to_goal"] < goal_radius
+                    margin = goal_radius - graph.nodes[loc]["dist_to_goal"]
+                    return margin if quantitative else margin > 0
                 case "obstacle":
-                    return graph.nodes[loc]["dist_to_obstacle"] < obstacle_radius
+                    margin = obstacle_radius - graph.nodes[loc]["dist_to_obstacle"]
+                    return margin if quantitative else margin > 0
                 case "label_agent":
-                    return loc == ego
+                    return marker(loc == ego)
                 case "drone":
-                    return True
+                    return marker(True)
                 case "groundstation":
-                    return loc < stations
+                    return marker(loc < stations)
                 case _:
                     raise KeyError(f"scenario: no label for {ap!r}")
 

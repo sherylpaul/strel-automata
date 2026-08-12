@@ -17,11 +17,13 @@ import statistics
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from time import perf_counter_ns
+from typing import Any
 
 from logic_asts.strel import STRELExpr
+from pollywog import MaxMinExtendedReal
 
 from bench.scenarios import Scenario
-from strel_automata.algebra import BooleanAlgebra
+from strel_automata.algebra import Algebra, BooleanAlgebra, LatticeAlgebra
 from strel_automata.automaton import StrelAutomaton
 from strel_automata.monitor import Monitor
 from strel_automata.spatial import Location, PathBudgetExceeded, State
@@ -76,6 +78,10 @@ class RunRecord:
     reach_calls: int
     escape_calls: int
     paths: int
+    robustness: float | None = None
+    """The quantitative value under a lattice algebra, or ``None`` under a Boolean
+    one. ``verdict`` is its sign, so the two agree on satisfaction."""
+
     batched: bool = False
     """Whether one call produced every ego's verdict, making the per-ego times a
     share of a batch rather than separate measurements."""
@@ -122,6 +128,17 @@ def _percentile(values: Sequence[int], fraction: float) -> float:
     return float(ordered[index])
 
 
+def make_algebra(quantitative: bool) -> Algebra[State, Any]:
+    """The algebra a run is monitored in.
+
+    The lattice is max-min over the extended reals, so a robustness carries the
+    scenario's own units and its sign is the Boolean verdict.
+    """
+    if quantitative:
+        return LatticeAlgebra[State](MaxMinExtendedReal)
+    return BooleanAlgebra[State]()
+
+
 def measure_run(
     scenario: Scenario,
     spec_name: str,
@@ -130,6 +147,7 @@ def measure_run(
     *,
     collect_steps: bool = False,
     path_budget: int | None = None,
+    quantitative: bool = False,
 ) -> RunResult:
     """Monitor ``scenario`` at ``ego`` and record what it cost.
 
@@ -139,8 +157,10 @@ def measure_run(
     :param collect_steps: keep a record per timestep as well as the summary. Traces
         here run to thousands of steps, so this is off by default.
     :param path_budget: paths one transition may enumerate; unlimited by default.
+    :param quantitative: monitor in the lattice algebra rather than the Boolean
+        one, so the run reports a robustness as well as a verdict.
     """
-    algebra = BooleanAlgebra[State]()
+    algebra = make_algebra(quantitative)
     label_fn = scenario.make_label_fn(ego)
 
     build_start = perf_counter_ns()
@@ -164,6 +184,7 @@ def measure_run(
     stats = machine.stats
     outcome = "ok"
     verdict = False
+    robustness: float | None = None
     for index, graph in enumerate(scenario.graphs):
         before = stats.paths
         start = perf_counter_ns()
@@ -195,7 +216,10 @@ def measure_run(
                 )
             )
     if outcome == "ok":
-        verdict = bool(monitor.verdict())
+        value = monitor.verdict()
+        robustness = None if isinstance(value, bool) else float(value)
+        # Under max-min a positive value means satisfied, so the two agree.
+        verdict = value if isinstance(value, bool) else float(value) > 0.0
 
     record = RunRecord(
         backend="automaton",
@@ -209,6 +233,7 @@ def measure_run(
         states_declared=len(algebra.context),
         steps=len(timings),
         verdict=verdict,
+        robustness=robustness,
         build_nanos=build_nanos,
         total_nanos=sum(timings),
         mean_nanos=statistics.fmean(timings) if timings else 0.0,

@@ -138,14 +138,18 @@ class MoonlightResult:
 
     def __init__(
         self,
-        verdicts: npt.NDArray[np.bool_],
+        values: npt.NDArray[np.float64],
         valid_until: int,
         build_nanos: int,
         monitor_nanos: int,
         batched: bool,
     ) -> None:
-        self.verdicts: npt.NDArray[np.bool_] = verdicts
-        """``(locations, steps)``, dense."""
+        self.values: npt.NDArray[np.float64] = values
+        """``(locations, steps)``, dense. Robustness under ``minmax``; +1/-1 under
+        ``boolean``."""
+
+        self.verdicts: npt.NDArray[np.bool_] = np.asarray(values > 0)
+        """``(locations, steps)``, dense. The sign of :py:attr:`values`."""
 
         self.valid_until: int = valid_until
         """Last timestep whose verdict is meaningful.
@@ -160,11 +164,15 @@ class MoonlightResult:
         self.batched: bool = batched
 
 
-def _densify(result: npt.NDArray[np.float64], steps: int) -> npt.NDArray[np.bool_]:
+def _densify(result: npt.NDArray[np.float64], steps: int) -> npt.NDArray[np.float64]:
     """Resample MoonLight's change points onto every timestep.
 
     The result holds only the points where a value changes, but every location
     shares one time grid that contains all of them, so this is exact.
+
+    Returns the values themselves: under ``minmax`` they are the robustness, and
+    under ``boolean`` they are +1.0 / -1.0, whose sign is the verdict. Do not take
+    their truthiness -- ``bool(-1.0)`` is ``True``.
     """
     grid = result[0, :, 0]
     if not all(np.array_equal(grid, result[i, :, 0]) for i in range(result.shape[0])):
@@ -172,8 +180,7 @@ def _densify(result: npt.NDArray[np.float64], steps: int) -> npt.NDArray[np.bool
             "moonlight: locations do not share one time grid; densify each separately"
         )
     index = np.searchsorted(grid, np.arange(steps, dtype=float), side="right") - 1
-    # Boolean verdicts come back as +1.0 / -1.0, and bool(-1.0) is True.
-    return np.asarray(result[:, index, 1] > 0)
+    return np.asarray(result[:, index, 1], dtype=np.float64)
 
 
 def _run_with_deadline[T](fn: Callable[[], T], timeout: float) -> T:
@@ -214,6 +221,7 @@ def measure_moonlight[AP: Hashable](
     *,
     egos: Sequence[Location] | None = None,
     timeout_seconds: float | None = None,
+    quantitative: bool = False,
 ) -> tuple[list[RunRecord], MoonlightResult]:
     """Monitor ``expr`` over ``scenario`` and record what it cost.
 
@@ -237,12 +245,16 @@ def measure_moonlight[AP: Hashable](
     variables = signal_variables(expr)
     chosen = list(scenario.egos if egos is None else egos)
 
-    script = to_moonlight(expr, dist_attr=scenario.dist_attr)
+    script = to_moonlight(
+        expr,
+        dist_attr=scenario.dist_attr,
+        domain="minmax" if quantitative else "boolean",
+    )
     build_start = time.perf_counter_ns()
     component = loader.loadFromText(script).getMonitor("phi").scriptComponent
     build_nanos = time.perf_counter_ns() - build_start
 
-    def monitor(ego: Location) -> tuple[npt.NDArray[np.bool_], int]:
+    def monitor(ego: Location) -> tuple[npt.NDArray[np.float64], int]:
         graph_times, graph, signal_times, signal = scenario_to_inputs(
             scenario, ego, variables
         )
@@ -265,18 +277,18 @@ def measure_moonlight[AP: Hashable](
 
     batched = not _ego_dependent(scenario, variables, chosen)
     if batched:
-        verdicts, monitor_nanos = monitor(chosen[0])
+        values, monitor_nanos = monitor(chosen[0])
         per_ego_nanos = monitor_nanos // max(len(chosen), 1)
     else:
-        rows: list[npt.NDArray[np.bool_]] = []
+        rows: list[npt.NDArray[np.float64]] = []
         monitor_nanos = 0
         for ego in chosen:
             dense, elapsed = monitor(ego)
             rows.append(dense[ego])
             monitor_nanos += elapsed
-        verdicts = np.zeros((scenario.locations, scenario.steps), dtype=bool)
+        values = np.zeros((scenario.locations, scenario.steps), dtype=np.float64)
         for ego, row in zip(chosen, rows, strict=True):
-            verdicts[ego] = row
+            values[ego] = row
         per_ego_nanos = monitor_nanos // max(len(chosen), 1)
 
     horizon = expr.horizon()
@@ -301,7 +313,8 @@ def measure_moonlight[AP: Hashable](
             state_bound=0,
             states_declared=0,
             steps=scenario.steps,
-            verdict=bool(verdicts[ego, 0]),
+            verdict=bool(values[ego, 0] > 0),
+            robustness=float(values[ego, 0]) if quantitative else None,
             build_nanos=build_nanos,
             total_nanos=per_ego_nanos,
             mean_nanos=per_ego_nanos / max(scenario.steps, 1),
@@ -321,7 +334,7 @@ def measure_moonlight[AP: Hashable](
         for ego in chosen
     ]
     return records, MoonlightResult(
-        verdicts, valid_until, build_nanos, monitor_nanos, batched
+        values, valid_until, build_nanos, monitor_nanos, batched
     )
 
 

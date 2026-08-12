@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import math
 import sys
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -274,19 +275,43 @@ def _labels_at(
 # Comparisons
 
 
-def compare_verdicts(rows: Sequence[Mapping[str, str]]) -> list[Agreement]:
-    """Pair the backends' verdicts by ``(scenario, spec, ego)``."""
-    verdicts: dict[tuple[str, str, str], dict[str, bool]] = {}
+def compare_verdicts(
+    rows: Sequence[Mapping[str, str]], *, tolerance: float = 1e-6
+) -> list[Agreement]:
+    """Pair the backends' verdicts by ``(scenario, spec, ego)``.
+
+    A run monitored in the lattice algebra reports a robustness, and the two
+    backends are compared on that rather than on its sign, within ``tolerance``.
+    Comparing the sign alone would pass whenever both agree on satisfaction while
+    disagreeing about by how much, which is the part the weighted construction is
+    responsible for.
+
+    :param tolerance: absolute agreement window on a robustness. Floating-point
+        association differs between a fold over paths and MoonLight's own order,
+        so exact equality is not the right test.
+    """
+
+    def value(row: Mapping[str, str]) -> bool | float:
+        raw = row.get("robustness", "")
+        return float(raw) if raw not in ("", "None") else row["verdict"] == "True"
+
+    def same(left: bool | float, right: bool | float) -> bool:
+        if isinstance(left, bool) or isinstance(right, bool):
+            return bool(left) == bool(right)
+        if math.isinf(left) or math.isinf(right):
+            return left == right
+        return abs(left - right) <= tolerance
+
+    verdicts: dict[tuple[str, str, str], dict[str, bool | float]] = {}
     for row in rows:
         key = (row["scenario"], row["spec"], row["ego"])
-        verdicts.setdefault(key, {})[row["backend"]] = row["verdict"] == "True"
+        verdicts.setdefault(key, {})[row["backend"]] = value(row)
 
     grouped: dict[tuple[str, str], list[tuple[int, bool, bool]]] = {}
     for (scenario, spec, ego), by_backend in verdicts.items():
         if {"automaton", "moonlight"} <= by_backend.keys():
-            grouped.setdefault((scenario, spec), []).append(
-                (int(ego), by_backend["automaton"], by_backend["moonlight"])
-            )
+            agrees = same(by_backend["automaton"], by_backend["moonlight"])
+            grouped.setdefault((scenario, spec), []).append((int(ego), agrees, True))
 
     return [
         Agreement(
@@ -406,6 +431,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         "--spatial-steps", type=int, default=12, help="timesteps to check"
+    )
+    # build_main_suite reads this to pick the labelling; the ground truth itself is
+    # Boolean, so the spatial check compares against Boolean labels either way.
+    parser.add_argument(
+        "--algebra",
+        choices=("boolean", "lattice"),
+        default="boolean",
+        help="which labelling the compared runs were monitored with",
     )
     args = parser.parse_args(argv)
 
