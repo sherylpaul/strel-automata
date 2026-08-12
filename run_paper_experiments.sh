@@ -92,24 +92,6 @@ if [ "$STAGES" = all ]; then
   add "sweeps" sweep run --suite sweep --runs 1 --egos "$EGOS" \
     --path-budget "$BUDGET" --out "$OUT/sweep"
 
-  # Density block, generated into .cache/ so the committed dataset is untouched.
-  # Generation must finish before the stages that read it, so it drains first.
-  for r in 5 10 15 20 25 30; do
-    [ -f ".cache/density/r$r/2D/traj_1.npz" ] || add "generate / radius $r" \
-      "gen-r$r" generate --dim 2D --runs 5 --sensing-threshold "$r" \
-      --communication-threshold "$((r + 8))" --out ".cache/density/r$r"
-  done
-  drain
-
-  for r in 5 10 15 20 25 30; do
-    add "density / radius $r" "density-r$r" run --runs 1-5 --egos "$EGOS" \
-      --path-budget "$BUDGET" --trajectory-root ".cache/density/r$r" \
-      --out "$OUT/density-r$r"
-    add "density / radius $r, lattice" "density-r$r-lattice" run --runs 1-5 \
-      --egos "$EGOS" --path-budget "$BUDGET" --trajectory-root ".cache/density/r$r" \
-      --algebra lattice --out "$OUT/density-r$r-lattice"
-  done
-
   # ------------------------------------------- monitor state over a long trace
   # SwarmLab map 3 is the longest trace at 801 steps; 2D run 1 is 501.
   add "per-step / swarmlab map 3" steps-swarmlab run --suite swarmlab --runs 3 \
