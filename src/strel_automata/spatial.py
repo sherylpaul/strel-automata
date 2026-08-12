@@ -167,18 +167,40 @@ def expand_escape[AP: Hashable, V](
     if not targets:
         return result
 
+    # Every location on the path has to satisfy `phi.arg`, so a path through a
+    # location whose value annihilates the inner fold contributes the outer fold's
+    # identity and cannot change the result. Dropping those locations before
+    # enumerating replaces |L| in the path count with the size of the subgraph the
+    # argument induces. Sound in both polarities: under negation the folds swap, so
+    # the annihilator swaps with them, and a location failing `phi.arg` evaluates to
+    # top and contributes the identity of the meet.
+    #
+    # Valuing each location once also removes the re-evaluation the fold below would
+    # otherwise do per location per path.
+    annihilates = algebra.is_top if negate else algebra.is_bottom
+    values = {node: valuation(phi.arg, node, negate) for node in graph.nodes}
+    if annihilates(values[loc]):
+        return result
+    live = [node for node, value in values.items() if not annihilates(value)]
+    reachable = targets.intersection(live)
+    if not reachable:
+        return result
+    # Endpoints keep their distance in the whole model, per the semantics; only the
+    # walk is confined.
+    walkable = graph.subgraph(live)
+
     # `all_simple_paths` yields the single-node path [loc] when loc is itself a
     # target, so the zero-distance case needs no seeding.
     paths = cast(
         "Iterable[list[Location]]",
-        nx.all_simple_paths(graph, source=loc, target=targets),
+        nx.all_simple_paths(walkable, source=loc, target=reachable),
     )
     for path in paths:
         if budget is not None:
             budget.charge()
-        term = valuation(phi.arg, path[0], negate)
+        term = values[path[0]]
         for node in path[1:]:
-            term = inner(term, valuation(phi.arg, node, negate))
+            term = inner(term, values[node])
         result = outer(result, term)
         if done(result):
             break

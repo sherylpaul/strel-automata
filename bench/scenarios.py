@@ -16,8 +16,9 @@ from typing import cast
 
 import numpy as np
 
+from bench.generate import derive_graphs, read_config
 from strel_automata.automaton import LabelFn
-from strel_automata.data import Dimension, build_graphs, load_run
+from strel_automata.data import Dimension, build_graphs
 from strel_automata.spatial import Location, SpatialModel
 
 __all__ = [
@@ -134,21 +135,32 @@ def trajectory_scenario(
         some of them to be a ``groundstation`` as well.
     :raises DegenerateTrace: if the resulting trace never changes.
     """
-    run = load_run(
-        root,
-        dimension,
-        index,
-        adjacency=adjacency,
+    folder = Path(root) / dimension
+    path = folder / f"traj_{index}.npz"
+    if not path.is_file():
+        raise FileNotFoundError(f"scenario: no such run archive: {path}")
+    with np.load(path) as archive:
+        trajectories = np.asarray(archive["trajectories"], dtype=np.float64)
+
+    # Only the trajectories are stored. The adjacency matrices are a function of
+    # them and of the generation parameters, and are two orders of magnitude
+    # larger, so they are rebuilt here rather than committed.
+    config = read_config(folder)
+    matrices = derive_graphs(trajectories, config)
+    built = build_graphs(
+        np.asarray(matrices[adjacency], dtype=np.float64),
+        np.asarray(matrices["G_dist"], dtype=np.float64),
         directed=True,
         reverse=True,
         dist_attr="dist",
     )
-    graphs = list(run.graphs if max_steps is None else run.graphs[:max_steps])
+
+    graphs = built if max_steps is None else built[:max_steps]
     for step, graph in enumerate(graphs):
         for _, _, data in graph.edges(data=True):
             data.update(hop=1.0, hops=1.0)
         for loc in graph.nodes:
-            position = run.trajectories[step, loc, :2]
+            position = trajectories[step, loc, :2]
             graph.nodes[loc]["dist_to_goal"] = float(np.hypot(*position))
             offset = position - np.asarray(obstacle_center)
             graph.nodes[loc]["dist_to_obstacle"] = float(np.hypot(*offset))
@@ -174,9 +186,9 @@ def trajectory_scenario(
     scenario = Scenario(
         name=f"{dimension}_run{index}",
         graphs=graphs,
-        locations=run.num_agents,
+        locations=int(trajectories.shape[1]),
         make_label_fn=make_label_fn,
-        egos=list(range(run.num_agents)),
+        egos=list(range(int(trajectories.shape[1]))),
         dist_attr="hops",
         predicates=frozenset(
             {"goal", "obstacle", "label_agent", "drone", "groundstation"}

@@ -12,21 +12,26 @@ committed data exactly, for both datasets.
 from __future__ import annotations
 
 import argparse
+import json
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import numpy as np
 import numpy.typing as npt
 
 __all__ = [
+    "CONFIG_NAME",
     "Config2D",
     "Config3D",
+    "derive_graphs",
     "generate_2d",
     "generate_3d",
     "graphs_2d",
     "graphs_3d",
+    "read_config",
+    "write_config",
 ]
 
 type Array = npt.NDArray[np.float64]
@@ -37,14 +42,14 @@ class Config2D:
     """Stochastic Dubins cars in a box."""
 
     agents: int = 100
-    horizon: int = 50
+    horizon: int = 500
     x_bounds: tuple[float, float] = (-50.0, 50.0)
     y_bounds: tuple[float, float] = (-50.0, 50.0)
     theta_bounds: tuple[float, float] = (0.0, 2 * math.pi)
     speed_bounds: tuple[float, float] = (0.0, 10.0)
     turn_bounds: tuple[float, float] = (-math.pi / 4, math.pi / 4)
-    sensing_threshold: float = 5.0
-    communication_threshold: float = 7.0
+    sensing_threshold: float = 20.0
+    communication_threshold: float = 28.0
     fov_angle: float = math.pi / 4
 
 
@@ -57,17 +62,56 @@ class Config3D:
     generation scripts; these are the ones the data was made with.
     """
 
-    sphere_agents: int = 5
-    free_agents: int = 3
-    horizon: int = 50
+    sphere_agents: int = 20
+    free_agents: int = 10
+    horizon: int = 500
     sphere_radius: float = 30.0
     free_lower: float = 40.0
     free_upper: float = 60.0
     sphere_max_angle_change: float = math.pi / 8
     free_max_angle_change: float = math.pi / 10
     free_max_radius_change: float = 0.5
-    sensing_threshold: float = 3.0
-    communication_threshold: float = 5.0
+    sensing_threshold: float = 20.0
+    communication_threshold: float = 33.0
+
+
+CONFIG_NAME = "config.json"
+"""Records how a dataset was generated, beside its trajectories."""
+
+
+def write_config(folder: Path, config: Config2D | Config3D) -> None:
+    """Record the generation parameters next to the runs.
+
+    Only the trajectories are stored; the graphs are a function of them and of
+    these parameters, so the parameters have to travel with the data.
+    """
+    payload = dict(asdict(config))
+    payload["kind"] = "2D" if isinstance(config, Config2D) else "3D"
+    (folder / CONFIG_NAME).write_text(json.dumps(payload, indent=2))
+
+
+def read_config(folder: Path | str) -> Config2D | Config3D:
+    """Read back what :func:`write_config` wrote.
+
+    :raises FileNotFoundError: if the dataset predates the config being written.
+    """
+    path = Path(folder) / CONFIG_NAME
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"generate: no {CONFIG_NAME} in {folder}; regenerate the dataset"
+        )
+    payload = json.loads(path.read_text())
+    kind = payload.pop("kind")
+    return Config2D(**payload) if kind == "2D" else Config3D(**payload)
+
+
+def derive_graphs(
+    traj: Array, config: Config2D | Config3D
+) -> dict[str, npt.NDArray[np.generic]]:
+    """The adjacency matrices for a trajectory, under its generation config."""
+    if isinstance(config, Config2D):
+        return graphs_2d(traj, config)
+    return graphs_3d(traj, config)
 
 
 # --------------------------------------------------------------------------
@@ -289,24 +333,19 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     folder = args.out / args.dim
     folder.mkdir(parents=True, exist_ok=True)
+    config = config2 if config2 is not None else config3
+    assert config is not None
+    write_config(folder, config)
 
     for k in range(1, args.runs + 1):
         seed = args.seed + (k - 1)
         if config2 is not None:
             traj = generate_2d(seed, config2)
-            graphs = graphs_2d(traj, config2)
         else:
             assert config3 is not None
             traj = generate_3d(seed, config3)
-            graphs = graphs_3d(traj, config3)
 
         np.savez_compressed(folder / f"traj_{k}.npz", trajectories=traj)
-        np.savez_compressed(
-            folder / f"graph_{k}.npz",
-            G_dist=graphs["G_dist"],
-            G_sense=graphs["G_sense"],
-            G_comm=graphs["G_comm"],
-        )
         if k == 1 or k % 25 == 0:
             print(f"  run {k}: traj{traj.shape}, seed {seed}", flush=True)
     print(f"wrote {args.runs} runs to {folder}")

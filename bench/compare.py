@@ -375,6 +375,19 @@ def _report(title: str, agreements: Sequence[Agreement]) -> None:
             shown = item.disagreeing[:12]
             more = "" if len(shown) == len(item.disagreeing) else " ..."
             print(f"      disagreeing: {shown}{more}")
+    _summarise(agreements)
+
+
+def _summarise(agreements: Sequence[Agreement]) -> None:
+    """One line per comparison, since this is the number the paper quotes."""
+    agree = sum(item.agree for item in agreements)
+    total = sum(item.total for item in agreements)
+    split = sum(1 for item in agreements if item.disagree)
+    rate = 100.0 * agree / total if total else 0.0
+    print(
+        f"  overall: {agree}/{total} ({rate:.4f}%) over {len(agreements)}"
+        f" comparisons, {split} of which disagree anywhere"
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:

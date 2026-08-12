@@ -46,6 +46,20 @@ TRAJECTORY_ROOT = Path("trajectory_data")
 type SpecSet = list[tuple[str, STRELExpr[str]]]
 
 
+def _raise_recursion_limit(steps: int) -> None:
+    """Give the bounded specifications enough stack to be rewritten.
+
+    A bounded always unrolls into one nested operator per step, and ``to_spltl``
+    normalises the result by recursing over that nesting, so a trace of a few
+    hundred steps exhausts CPython's default 1000-frame limit. The limit is
+    arbitrary rather than a real bound; the depth here is a few thousand frames
+    at most, well inside the C stack.
+    """
+    needed = 1000 + 4 * steps
+    if sys.getrecursionlimit() < needed:
+        sys.setrecursionlimit(needed)
+
+
 def default_specs(steps: int) -> SpecSet:
     """The specifications the trajectory data can label.
 
@@ -62,6 +76,7 @@ def default_specs(steps: int) -> SpecSet:
     :param steps: the length of the trace these will be monitored against.
     """
     horizon = max(steps - 1, 1)
+    _raise_recursion_limit(steps)
     return [
         ("phi1_establish_communication", establish_communication()),
         ("phi2_reach_avoid", reach_avoid()),
@@ -71,6 +86,13 @@ def default_specs(steps: int) -> SpecSet:
         ("surround", surround()),
         ("escape_cluster_bounded", escape_cluster(horizon=horizon)),
         ("surround_bounded", surround(horizon=horizon)),
+        # phi1's own F[0,100] already eats 100 steps of the horizon budget, so the
+        # always is bounded to what is left rather than to the whole trace.
+        (
+            "phi1_establish_communication_bounded",
+            establish_communication(always_horizon=max(horizon - 100, 1)),
+        ),
+        ("phi2_reach_avoid_bounded", reach_avoid(horizon=horizon)),
     ]
 
 
@@ -258,7 +280,7 @@ def summarise(records: list[RunRecord]) -> None:
     header = (
         f"{'backend':<10} {'scenario':<12} {'spec':<30} {'|L|':>4} {'steps':>6} {'egos':>5} "
         f"{'s/step':>10} {'p99 s':>10} {'s/trace':>10} {'|Q|':>6} {'bound':>7} "
-        f"{'paths':>9} {'sat':>5}"
+        f"{'paths':>9} {'refused':>8}"
     )
     print("\n" + header)
     print("-" * len(header))
@@ -274,17 +296,23 @@ def summarise(records: list[RunRecord]) -> None:
         per_step = sum(r.mean_nanos for r in group) / n * 1e-9
         p99 = max(r.p99_nanos for r in group) * 1e-9
         per_trace = sum(r.total_nanos for r in group) * 1e-9
-        sat = sum(r.verdict for r in group)
+        # Verdicts are not reported: they depend on untuned predicate bounds, and
+        # the correctness claim comes from bench.compare's agreement checks instead.
+        # What does belong here is how often enumeration refused to finish.
+        refused = sum(r.outcome != "ok" for r in group)
         print(
             f"{backend:<10} {scenario:<12} {spec:<30} {group[0].locations:>4} {group[0].steps:>6} "
             f"{n:>5} {per_step:>10.3e} {p99:>10.3e} {per_trace:>10.3e} "
             f"{max(r.states_declared for r in group):>6} {group[0].state_bound:>7} "
-            f"{sum(r.paths for r in group):>9} {sat:>3}/{n:<2}"
+            f"{sum(r.paths for r in group):>9} {refused:>6}/{n:<2}"
         )
     print(
         "\ns/trace is the sum over egos of that ego's summed step times; s/step is the"
         "\nmean over egos of that ego's mean step time. Both come from the same pass,"
         "\nso s/trace == s/step * steps * egos exactly."
+        "\nrefused counts egos whose enumeration exceeded the path budget."
+        "\nFor correctness, run bench.compare: verdicts are left out here because they"
+        "\nturn on untuned predicate bounds rather than on the monitor."
     )
 
 

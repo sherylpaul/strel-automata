@@ -89,6 +89,7 @@ def establish_communication(
     hops: int = 2,
     *,
     horizon: int = 100,
+    always_horizon: int | None = None,
     drone: str = "drone",
     station: str = "groundstation",
 ) -> STRELExpr[str]:
@@ -99,11 +100,14 @@ def establish_communication(
 
     :param hops: the largest hop distance that counts as connected.
     :param horizon: how long a disconnected drone has to reconnect.
+    :param always_horizon: bound the outer always, so MoonLight can monitor it too.
+        The whole formula's horizon is then ``always_horizon + horizon``, which has
+        to stay inside the trace.
     """
     _check_span("hops", 1, hops)
     _check_span("horizon", 0, horizon)
     return parse_expr(
-        f"G ((somewhere^hops[1,{hops}] {drone})"
+        f"{_always(always_horizon)} ((somewhere^hops[1,{hops}] {drone})"
         + f" | F[0,{horizon}] (somewhere^hops[1,{hops}] ({drone} | {station})))",
         syntax="strel",
     )
@@ -112,6 +116,7 @@ def establish_communication(
 def reach_avoid(
     hops: int = 2,
     *,
+    horizon: int | None = None,
     obstacle: str = "obstacle",
     drone: str = "drone",
     station: str = "groundstation",
@@ -123,10 +128,19 @@ def reach_avoid(
     station is in touch with one at distance zero.
 
     :param hops: the largest hop distance to a ground station that counts.
+    :param horizon: bound both temporal operators, so MoonLight can monitor it too.
+        The until is bounded to the same span as the always, since an unbounded
+        until has no finite horizon either.
     """
     _check_span("hops", 0, hops)
+    if horizon is None:
+        until = f"U {goal}"
+    else:
+        _check_span("horizon", 0, horizon)
+        until = f"U[0,{horizon}] {goal}"
     return parse_expr(
-        f"(G !{obstacle}) & (({drone} reach^hops[0,{hops}] {station}) U {goal})",
+        f"({_always(horizon)} !{obstacle})"
+        + f" & (({drone} reach^hops[0,{hops}] {station}) {until})",
         syntax="strel",
     )
 
