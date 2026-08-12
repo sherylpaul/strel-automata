@@ -7,10 +7,12 @@ authors = [{ name = "Anand Balakrishnan", email = "anandbala1597@gmail.com" }]
 requires-python = ">=3.12"
 dependencies = [
   "logic-asts>=1.8.3",
+  "matplotlib>=3.11.1",
   "moonlight>=0.3.1",
   "networkx>=3.6.1",
   "numpy>=2.5.2",
   "pollywog",
+  "scipy>=1.18.0",
 ]
 
 [build-system]

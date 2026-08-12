@@ -1,4 +1,4 @@
-# Strel-Automata
+# STREL Automata
 
 Alternating automata for Spatio-Temporal Reach and Escape Logic (STREL).
 A specification is rewritten into an untimed fragment and run
@@ -52,6 +52,13 @@ python -m bench.run --out results/                   # per-step latency, |Q|, pa
 python -m bench.run --suite sweep --out results/     # horizon, hop bound, |L|
 python -m bench.run --backend both --out results/    # add the MoonLight baseline
 python -m bench.compare --out results/ --spatial     # agreement, and ground truth
+```
+
+The datasets are regenerable, and the defaults reproduce the committed files exactly:
+
+```shell
+python -m bench.generate --dim 2D --out trajectory_data
+python -m bench.generate --dim 3D --out trajectory_data
 ```
 
 `runs.csv` holds one row per scenario x specification x ego x backend;
