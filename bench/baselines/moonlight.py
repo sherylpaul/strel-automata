@@ -7,14 +7,20 @@ automaton backend produces, so both land in one table.
 The specification comes from :py:func:`strel_automata.moonlight.to_moonlight` and
 the labels from ``Scenario.make_label_fn``, so neither the formula nor the atoms
 can drift between the two backends.
+
+The ``timeout_seconds`` guard here is wall-clock and is not comparable to the
+automaton's path budget: the budget is a deterministic, machine-independent
+count that is part of the cost being measured, while this only stops one
+monitor call from hanging the suite. Never report the two as the same quantity.
 """
 
 from __future__ import annotations
 
 import math
 import os
+import threading
 import time
-from collections.abc import Hashable, Sequence
+from collections.abc import Callable, Hashable, Sequence
 from typing import Any
 
 import numpy as np
@@ -29,6 +35,7 @@ from strel_automata.spatial import Location
 __all__ = [
     "MoonlightNoVerdict",
     "MoonlightResult",
+    "MoonlightTimeout",
     "measure_moonlight",
     "scenario_to_inputs",
     "unmonitorable",
@@ -37,6 +44,18 @@ __all__ = [
 
 class MoonlightNoVerdict(Exception):
     """The trace is too short for MoonLight to conclude anything."""
+
+
+class MoonlightTimeout(MoonlightNoVerdict):
+    """A monitor call outran its wall-clock guard and was abandoned."""
+
+    def __init__(self, timeout_seconds: float, ego: Location) -> None:
+        super().__init__(
+            f"moonlight: monitor call for ego {ego} exceeded "
+            f"{timeout_seconds:g}s and was abandoned"
+        )
+        self.timeout_seconds: float = timeout_seconds
+        self.ego: Location = ego
 
 
 def unmonitorable[AP: Hashable](expr: STRELExpr[AP], steps: int) -> str | None:
@@ -157,18 +176,59 @@ def _densify(result: npt.NDArray[np.float64], steps: int) -> npt.NDArray[np.bool
     return np.asarray(result[:, index, 1] > 0)
 
 
+def _run_with_deadline[T](fn: Callable[[], T], timeout: float) -> T:
+    """Run ``fn`` on a daemon thread, giving up after ``timeout`` seconds.
+
+    Giving up abandons the thread rather than stopping it; a JVM call is not
+    interruptible from Python. The thread is a daemon so an abandoned call does
+    not hold up interpreter exit, which a ``ThreadPoolExecutor`` worker would.
+
+    :raises TimeoutError: if ``fn`` has not returned in time.
+    """
+    done: list[T] = []
+    failed: list[BaseException] = []
+
+    def target() -> None:
+        try:
+            done.append(fn())
+        except BaseException as exc:  # noqa: BLE001
+            # Deliberately blind: anything the JVM bridge raises has to cross back
+            # to the calling thread, and swallowing it here would leave the caller
+            # reading an empty `done`.
+            failed.append(exc)
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    thread.join(timeout)
+    if thread.is_alive():
+        raise TimeoutError
+    if failed:
+        raise failed[0]
+    return done[0]
+
+
 def measure_moonlight[AP: Hashable](
     scenario: Scenario,
     spec_name: str,
     expr: STRELExpr[AP],
     *,
     egos: Sequence[Location] | None = None,
+    timeout_seconds: float | None = None,
 ) -> tuple[list[RunRecord], MoonlightResult]:
     """Monitor ``expr`` over ``scenario`` and record what it cost.
 
     One call covers every location unless the labelling depends on the ego -- a
     marker predicate does -- in which case each ego needs its own call, and the
     cost difference between the two cases is itself a result.
+
+    :param timeout_seconds: wall-clock guard on each monitor call, or ``None``
+        for no guard. It is best-effort only: on expiry the JVM call is
+        abandoned, not cancelled, so it keeps running and competing for CPU with
+        whatever this process does next. Timings taken after a
+        :py:class:`MoonlightTimeout` are therefore not trustworthy, and the
+        caller should drop the rest of that scenario/spec instead of measuring
+        on.
+    :raises MoonlightTimeout: if a monitor call outruns ``timeout_seconds``.
     """
     if reason := unmonitorable(expr, scenario.steps):
         raise MoonlightNoVerdict(f"moonlight: {reason}")
@@ -186,12 +246,20 @@ def measure_moonlight[AP: Hashable](
         graph_times, graph, signal_times, signal = scenario_to_inputs(
             scenario, ego, variables
         )
-        start = time.perf_counter_ns()
-        raw = np.array(
-            component.monitorToDoubleArrayAdjacencyList(
+
+        def call() -> Any:
+            return component.monitorToDoubleArrayAdjacencyList(
                 graph_times, graph, signal_times, signal
             )
-        )
+
+        start = time.perf_counter_ns()
+        if timeout_seconds is None:
+            raw = np.array(call())
+        else:
+            try:
+                raw = np.array(_run_with_deadline(call, timeout_seconds))
+            except TimeoutError:
+                raise MoonlightTimeout(timeout_seconds, ego) from None
         elapsed = time.perf_counter_ns() - start
         return _densify(raw, scenario.steps), elapsed
 

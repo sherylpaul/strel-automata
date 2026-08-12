@@ -244,19 +244,59 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, default=Path("trajectory_data"))
     parser.add_argument("--runs", type=int, default=100)
     parser.add_argument("--seed", type=int, default=100, help="seed of run 1")
+    # Config overrides. Default `None` means "leave the dataclass default alone",
+    # so omitting them all reproduces the committed data.
+    parser.add_argument(
+        "--horizon", type=int, default=None, help="steps per run (2D and 3D)"
+    )
+    parser.add_argument(
+        "--sensing-threshold",
+        type=float,
+        default=None,
+        help="sensing radius (2D and 3D)",
+    )
+    parser.add_argument(
+        "--communication-threshold",
+        type=float,
+        default=None,
+        help="communication radius (2D and 3D)",
+    )
+    parser.add_argument("--agents", type=int, default=None, help="2D only")
+    parser.add_argument("--fov-angle", type=float, default=None, help="2D only")
+    parser.add_argument("--sphere-agents", type=int, default=None, help="3D only")
+    parser.add_argument("--free-agents", type=int, default=None, help="3D only")
+    parser.add_argument("--sphere-radius", type=float, default=None, help="3D only")
     args = parser.parse_args(argv)
+
+    only_2d = ("agents", "fov_angle")
+    only_3d = ("sphere_agents", "free_agents", "sphere_radius")
+    wrong = only_3d if args.dim == "2D" else only_2d
+    bad = [
+        f"--{name.replace('_', '-')}"
+        for name in wrong
+        if getattr(args, name) is not None
+    ]
+    if bad:
+        parser.error(f"{', '.join(bad)} not valid with --dim {args.dim}")
+
+    shared = ("horizon", "sensing_threshold", "communication_threshold")
+    fields = shared + (only_2d if args.dim == "2D" else only_3d)
+    overrides = {
+        name: getattr(args, name) for name in fields if getattr(args, name) is not None
+    }
+    config2 = Config2D(**overrides) if args.dim == "2D" else None
+    config3 = Config3D(**overrides) if args.dim == "3D" else None
 
     folder = args.out / args.dim
     folder.mkdir(parents=True, exist_ok=True)
 
     for k in range(1, args.runs + 1):
         seed = args.seed + (k - 1)
-        if args.dim == "2D":
-            config2 = Config2D()
+        if config2 is not None:
             traj = generate_2d(seed, config2)
             graphs = graphs_2d(traj, config2)
         else:
-            config3 = Config3D()
+            assert config3 is not None
             traj = generate_3d(seed, config3)
             graphs = graphs_3d(traj, config3)
 
