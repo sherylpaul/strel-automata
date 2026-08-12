@@ -4,6 +4,11 @@
 their arguments over each path. Both folds are taken in the caller's
 :py:class:`~strel_automata.algebra.Algebra`, and both accept a ``negate`` flag that
 applies De Morgan by swapping the two folds and negating every leaf.
+
+Enumeration is charged against a :py:class:`PathBudget`, which both counts paths and
+optionally refuses to enumerate more than a fixed number. Refusal raises rather than
+returning: a fold abandoned partway bounds the true value but does not determine it,
+so there is no result to hand back.
 """
 
 from __future__ import annotations
@@ -11,7 +16,7 @@ from __future__ import annotations
 import math
 from collections import deque
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
-from typing import cast
+from typing import cast, final
 
 import networkx as nx
 from logic_asts.spec import Expr
@@ -21,6 +26,8 @@ from strel_automata.algebra import Algebra
 
 __all__ = [
     "Location",
+    "PathBudget",
+    "PathBudgetExceeded",
     "SpatialModel",
     "State",
     "Valuation",
@@ -44,6 +51,54 @@ type Valuation[AP: Hashable, V] = Callable[[STRELExpr[AP], Location, bool], V]
 """Evaluate a subexpression at a location, optionally negated."""
 
 
+class PathBudgetExceeded(Exception):
+    """An expansion ran out of its path allowance.
+
+    Carries the allowance rather than a partial result, since the fold it abandoned
+    is only a bound on the value it was computing.
+    """
+
+    def __init__(self, limit: int) -> None:
+        super().__init__(f"spatial: exceeded a path budget of {limit}")
+        self.limit: int = limit
+
+
+@final
+class PathBudget:
+    """An allowance of enumerated paths, shared by everything charged against it.
+
+    A limit of ``None`` never refuses, which leaves the budget a pure counter.
+
+    :param limit: how many paths may be enumerated before refusing.
+    """
+
+    def __init__(self, limit: int | None = None) -> None:
+        if limit is not None and limit < 0:
+            raise ValueError(f"spatial: path budget must be non-negative, got {limit}")
+        self._limit: int | None = limit
+        self._spent: int = 0
+
+    @property
+    def limit(self) -> int | None:
+        return self._limit
+
+    @property
+    def spent(self) -> int:
+        """How many paths have been charged."""
+        return self._spent
+
+    @property
+    def exhausted(self) -> bool:
+        return self._limit is not None and self._spent >= self._limit
+
+    def charge(self) -> None:
+        """Account for one path, refusing once the allowance is gone."""
+        if self.exhausted:
+            assert self._limit is not None
+            raise PathBudgetExceeded(self._limit)
+        self._spent += 1
+
+
 def expand_reach[AP: Hashable, V](
     algebra: Algebra[State, V],
     valuation: Valuation[AP, V],
@@ -53,17 +108,24 @@ def expand_reach[AP: Hashable, V](
     *,
     dist_attr: str,
     negate: bool = False,
+    budget: PathBudget | None = None,
 ) -> V:
     """Expand ``phi`` at ``loc``.
 
     Folds over every path leaving ``loc`` whose length lies in ``phi.interval``: the
     last location must satisfy ``phi.rhs`` and every earlier one ``phi.lhs``.
+
+    :raises PathBudgetExceeded: if ``budget`` runs out before the fold settles.
     """
     lower, upper = _bounds(phi)
     attr = phi.dist_fn if phi.dist_fn is not None else dist_attr
     outer, inner, done, result = _folds(algebra, negate=negate)
 
     for edge_path in bounded_simple_paths(graph, loc, lower, upper, attr):
+        # Charged before the path is used, and after the previous iteration's
+        # short-circuit, so a fold that has already settled is never refused.
+        if budget is not None:
+            budget.charge()
         path = [loc, *(edge[1] for edge in edge_path)]
         term = valuation(phi.rhs, path[-1], negate)
         for earlier in reversed(path[:-1]):
@@ -83,12 +145,15 @@ def expand_escape[AP: Hashable, V](
     *,
     dist_attr: str,
     negate: bool = False,
+    budget: PathBudget | None = None,
 ) -> V:
     """Expand ``phi`` at ``loc``.
 
     Folds over every path from ``loc`` to a location whose *shortest-path* distance
     from ``loc`` lies in ``phi.interval``; every location on the path must satisfy
     ``phi.arg``. The interval constrains the endpoints, not the path walked.
+
+    :raises PathBudgetExceeded: if ``budget`` runs out before the fold settles.
     """
     lower, upper = _bounds(phi)
     attr = phi.dist_fn if phi.dist_fn is not None else dist_attr
@@ -109,6 +174,8 @@ def expand_escape[AP: Hashable, V](
         nx.all_simple_paths(graph, source=loc, target=targets),
     )
     for path in paths:
+        if budget is not None:
+            budget.charge()
         term = valuation(phi.arg, path[0], negate)
         for node in path[1:]:
             term = inner(term, valuation(phi.arg, node, negate))

@@ -11,6 +11,7 @@ by being wrapped in ``Not``, which :py:func:`negated` keeps free of double negat
 from __future__ import annotations
 
 from collections.abc import Callable, Hashable, Iterable
+from dataclasses import dataclass
 from functools import reduce
 from typing import cast, final
 
@@ -23,6 +24,7 @@ from logic_asts.strel import Escape, Reach, STRELExpr
 from strel_automata.algebra import Algebra
 from strel_automata.spatial import (
     Location,
+    PathBudget,
     SpatialModel,
     State,
     expand_escape,
@@ -30,7 +32,20 @@ from strel_automata.spatial import (
 )
 from strel_automata.spltl import to_spltl
 
-__all__ = ["EMPTY", "LabelFn", "StrelAutomaton", "negated"]
+__all__ = ["EMPTY", "LabelFn", "SpatialStats", "StrelAutomaton", "negated"]
+
+
+@dataclass
+class SpatialStats:
+    """Spatial work done since the automaton was built."""
+
+    reach_calls: int = 0
+    escape_calls: int = 0
+    paths: int = 0
+
+    def reset(self) -> None:
+        self.reach_calls = self.escape_calls = self.paths = 0
+
 
 type LabelFn[AP: Hashable] = Callable[[SpatialModel, Location, AP], bool | float]
 """Ground an atomic predicate at a location."""
@@ -63,6 +78,11 @@ class StrelAutomaton[AP: Hashable, V]:
         operator that does not name its own via ``dist_fn``.
     :param ego: the locations the specification is monitored at; every location by
         default.
+    :param path_budget: how many paths one call to :py:meth:`delta` may enumerate
+        before raising
+        :py:class:`~strel_automata.spatial.PathBudgetExceeded`; unlimited by default.
+        The allowance is per transition and shared by every spatial operator in it,
+        including nested ones.
     """
 
     def __init__(
@@ -74,11 +94,14 @@ class StrelAutomaton[AP: Hashable, V]:
         locations: int | Iterable[Location],
         dist_attr: str = "dist",
         ego: Location | Iterable[Location] | None = None,
+        path_budget: int | None = None,
     ) -> None:
         self._expr: Expr = to_spltl(expr)
         self._algebra: Algebra[State, V] = algebra
         self._label_fn: LabelFn[AP] = label_fn
         self._dist_attr: str = dist_attr
+        self._path_budget: int | None = path_budget
+        self._stats: SpatialStats = SpatialStats()
 
         self._locations: frozenset[Location] = frozenset(
             range(locations) if isinstance(locations, int) else locations
@@ -114,6 +137,16 @@ class StrelAutomaton[AP: Hashable, V]:
         return self._ego
 
     @property
+    def path_budget(self) -> int | None:
+        """The per-transition path allowance."""
+        return self._path_budget
+
+    @property
+    def stats(self) -> SpatialStats:
+        """Spatial work done so far, counted whether or not a budget is set."""
+        return self._stats
+
+    @property
     def initial(self) -> V:
         """The specification held at every ego location at once."""
         return reduce(
@@ -127,12 +160,27 @@ class StrelAutomaton[AP: Hashable, V]:
         return expr.is_nullable()
 
     def delta(self, state: State, graph: SpatialModel) -> V:
-        """The obligations ``state`` leaves for the next step, given ``graph``."""
+        """The obligations ``state`` leaves for the next step, given ``graph``.
+
+        :raises ~strel_automata.spatial.PathBudgetExceeded: if this transition
+            enumerates more paths than :py:attr:`path_budget` allows. Paths charged
+            before the refusal still count towards :py:attr:`stats`.
+        """
         expr, loc = state
-        return self._delta(expr, loc, graph, negate=False)
+        budget = PathBudget(self._path_budget)
+        try:
+            return self._delta(expr, loc, graph, negate=False, budget=budget)
+        finally:
+            self._stats.paths += budget.spent
 
     def _delta(
-        self, expr: Expr, loc: Location, graph: SpatialModel, *, negate: bool
+        self,
+        expr: Expr,
+        loc: Location,
+        graph: SpatialModel,
+        *,
+        negate: bool,
+        budget: PathBudget,
     ) -> V:
         algebra = self._algebra
         match expr:
@@ -148,20 +196,26 @@ class StrelAutomaton[AP: Hashable, V]:
                 return algebra.ground(label, negate=negate)
 
             case Not(arg=arg) | Complement(arg=arg):
-                return self._delta(arg, loc, graph, negate=not negate)
+                return self._delta(arg, loc, graph, negate=not negate, budget=budget)
 
             case And(args=args):
                 combine = algebra.join if negate else algebra.meet
                 return reduce(
                     combine,
-                    (self._delta(a, loc, graph, negate=negate) for a in args),
+                    (
+                        self._delta(a, loc, graph, negate=negate, budget=budget)
+                        for a in args
+                    ),
                 )
 
             case Or(args=args):
                 combine = algebra.meet if negate else algebra.join
                 return reduce(
                     combine,
-                    (self._delta(a, loc, graph, negate=negate) for a in args),
+                    (
+                        self._delta(a, loc, graph, negate=negate, budget=budget)
+                        for a in args
+                    ),
                 )
 
             case StrongNext(arg=arg):
@@ -179,7 +233,7 @@ class StrelAutomaton[AP: Hashable, V]:
                 )
 
             case Eventually(arg=arg):
-                unrolled = self._delta(arg, loc, graph, negate=negate)
+                unrolled = self._delta(arg, loc, graph, negate=negate, budget=budget)
                 loop = self._var(self._polarize(expr, negate), loc)
                 return (
                     algebra.meet(unrolled, loop)
@@ -188,43 +242,53 @@ class StrelAutomaton[AP: Hashable, V]:
                 )
 
             case Until(lhs=lhs, rhs=rhs):
-                head = self._delta(rhs, loc, graph, negate=negate)
-                tail = self._delta(lhs, loc, graph, negate=negate)
+                head = self._delta(rhs, loc, graph, negate=negate, budget=budget)
+                tail = self._delta(lhs, loc, graph, negate=negate, budget=budget)
                 loop = self._var(self._polarize(expr, negate), loc)
                 if negate:
                     return algebra.meet(head, algebra.join(tail, loop))
                 return algebra.join(head, algebra.meet(tail, loop))
 
             case Reach():
+                self._stats.reach_calls += 1
                 return expand_reach(
                     algebra,
-                    self._valuation(graph),
+                    self._valuation(graph, budget),
                     graph,
                     expr,
                     loc,
                     dist_attr=self._dist_attr,
                     negate=negate,
+                    budget=budget,
                 )
 
             case Escape():
+                self._stats.escape_calls += 1
                 return expand_escape(
                     algebra,
-                    self._valuation(graph),
+                    self._valuation(graph, budget),
                     graph,
                     expr,
                     loc,
                     dist_attr=self._dist_attr,
                     negate=negate,
+                    budget=budget,
                 )
 
             case _:
                 raise TypeError(f"automaton: no transition rule for {expr!r}")
 
-    def _valuation(self, graph: SpatialModel) -> Callable[[Expr, Location, bool], V]:
-        """Re-enter the transition relation, as the spatial expansions require."""
+    def _valuation(
+        self, graph: SpatialModel, budget: PathBudget
+    ) -> Callable[[Expr, Location, bool], V]:
+        """Re-enter the transition relation, as the spatial expansions require.
+
+        The budget travels with it, so a nested spatial operator draws on the same
+        allowance as the one that asked for it.
+        """
 
         def valuation(sub: Expr, at: Location, negate: bool) -> V:
-            return self._delta(sub, at, graph, negate=negate)
+            return self._delta(sub, at, graph, negate=negate, budget=budget)
 
         return valuation
 
