@@ -8,9 +8,10 @@ stateless and the trace is built once and reused.
 from __future__ import annotations
 
 import itertools
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 
@@ -55,18 +56,40 @@ class Scenario:
         return self.ego_names.get(ego, str(ego))
 
     def changed_steps(self) -> int:
-        """How many timesteps have a different edge set from the one before."""
-        edges = [frozenset(map(frozenset, g.edges)) for g in self.graphs]
-        return sum(a != b for a, b in itertools.pairwise(edges))
+        """How many timesteps differ observably from the one before.
+
+        A monitor sees two things: the edges, and which locations satisfy which
+        predicate. Both count, so a trace whose graph is permanently empty is still
+        dynamic if its labels move. Edges are compared with their direction intact,
+        the sensing graph being directed.
+        """
+        states = [self._observable(graph) for graph in self.graphs]
+        return sum(a != b for a, b in itertools.pairwise(states))
+
+    def _observable(
+        self, graph: SpatialModel
+    ) -> tuple[frozenset[tuple[Location, Location]], tuple[frozenset[Location], ...]]:
+        """What a monitor can distinguish about one timestep."""
+        edges = frozenset(cast("Iterable[tuple[Location, Location]]", graph.edges))
+        if not self.egos:
+            return edges, ()
+        # Any ego will do: a marker predicate is constant over the trace for a fixed
+        # ego, so it contributes nothing either way.
+        label_fn = self.make_label_fn(self.egos[0])
+        labels = tuple(
+            frozenset(loc for loc in graph.nodes if label_fn(graph, loc, ap))
+            for ap in sorted(self.predicates)
+        )
+        return edges, labels
 
     def check_dynamic(self) -> None:
-        """Reject a trace whose graph never changes.
+        """Reject a trace that no monitor could distinguish from a still image.
 
         :raises DegenerateTrace: if no timestep differs from its predecessor.
         """
         if len(self.graphs) > 1 and self.changed_steps() == 0:
             raise DegenerateTrace(
-                f"{self.name}: the spatial model is identical at all"
+                f"{self.name}: neither the edges nor the labels change across"
                 f" {len(self.graphs)} timesteps"
             )
 
@@ -77,6 +100,8 @@ def trajectory_scenario(
     index: int = 1,
     *,
     goal_radius: float = 20.0,
+    obstacle_center: tuple[float, float] = (35.0, 0.0),
+    obstacle_radius: float = 10.0,
     max_steps: int | None = None,
     adjacency: str = "G_sense",
     stations: int = 2,
@@ -86,7 +111,18 @@ def trajectory_scenario(
     The sensing graph is directed and reversed, so a spatial operator walking out
     from the ego follows the ego's *incoming* sensing edges.
 
+    Both ``goal`` and ``obstacle`` are decided on the xy projection, so they mean the
+    same thing in 3D as in 2D.
+
+    TODO: the defaults below are a first cut, not a tuned sweep. ``obstacle`` was
+    sized against ``G !obstacle``, which fails an ego that touches the disc at any
+    timestep: on 2D run 1 this disc holds 1.6% of (agent, timestep) pairs, which
+    leaves 77% of agents satisfying that conjunct.
+
     :param goal_radius: agents nearer the origin than this satisfy ``goal``.
+    :param obstacle_center: centre of the ``obstacle`` disc, in xy.
+    :param obstacle_radius: radius of the ``obstacle`` disc. Zero disables it, which
+        makes ``obstacle`` false everywhere rather than unlabelled.
     :param stations: how many agents, counting from index 0, also act as ground
         stations. Every agent is a ``drone``; a connectivity specification needs
         some of them to be a ``groundstation`` as well.
@@ -108,12 +144,16 @@ def trajectory_scenario(
         for loc in graph.nodes:
             position = run.trajectories[step, loc, :2]
             graph.nodes[loc]["dist_to_goal"] = float(np.hypot(*position))
+            offset = position - np.asarray(obstacle_center)
+            graph.nodes[loc]["dist_to_obstacle"] = float(np.hypot(*offset))
 
     def make_label_fn(ego: Location) -> LabelFn[str]:
         def label_fn(graph: SpatialModel, loc: Location, ap: str) -> bool:
             match ap:
                 case "goal":
                     return graph.nodes[loc]["dist_to_goal"] < goal_radius
+                case "obstacle":
+                    return graph.nodes[loc]["dist_to_obstacle"] < obstacle_radius
                 case "label_agent":
                     return loc == ego
                 case "drone":
@@ -132,7 +172,9 @@ def trajectory_scenario(
         make_label_fn=make_label_fn,
         egos=list(range(run.num_agents)),
         dist_attr="hops",
-        predicates=frozenset({"goal", "label_agent", "drone", "groundstation"}),
+        predicates=frozenset(
+            {"goal", "obstacle", "label_agent", "drone", "groundstation"}
+        ),
     )
     scenario.check_dynamic()
     return scenario

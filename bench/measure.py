@@ -4,82 +4,34 @@ Every figure reported here comes from a single pass over the trace, timed step b
 step. The total for a trace is the sum of its step times by construction, so the
 per-trace and per-step figures cannot disagree.
 
-Spatial work is counted by wrapping the path enumeration for the duration of a run.
-The wrappers are installed and removed around each run rather than left in place,
-so an unmeasured monitor pays nothing.
+Spatial work is counted by the automaton itself, which charges every enumerated path
+against the same budget that can refuse one. Counting used to wrap
+``bounded_simple_paths``, which ``expand_escape`` does not go through, so escape
+paths went uncounted.
 """
 
 from __future__ import annotations
 
-import contextlib
 import resource
 import statistics
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from time import perf_counter_ns
 
 from logic_asts.strel import STRELExpr
 
-import strel_automata.automaton as automaton_module
-import strel_automata.spatial as spatial_module
 from bench.scenarios import Scenario
 from strel_automata.algebra import BooleanAlgebra
 from strel_automata.automaton import StrelAutomaton
 from strel_automata.monitor import Monitor
-from strel_automata.spatial import Location, State
+from strel_automata.spatial import Location, PathBudgetExceeded, State
 
-__all__ = ["RunRecord", "StepRecord", "measure_run", "peak_rss", "spatial_counters"]
+__all__ = ["RunRecord", "StepRecord", "measure_run", "peak_rss"]
 
 
 def peak_rss() -> int:
     """Peak resident set size of this process, in bytes."""
     return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
-
-
-@dataclass
-class Counters:
-    """Spatial work done since the counters were installed."""
-
-    reach_calls: int = 0
-    escape_calls: int = 0
-    paths: int = 0
-
-    def reset(self) -> None:
-        self.reach_calls = self.escape_calls = self.paths = 0
-
-
-@contextlib.contextmanager
-def spatial_counters() -> Iterator[Counters]:
-    """Count spatial expansions and enumerated paths for the duration of the block."""
-    counters = Counters()
-    real_paths = spatial_module.bounded_simple_paths
-    real_reach = automaton_module.expand_reach
-    real_escape = automaton_module.expand_escape
-
-    def counted_paths(*args, **kwargs):  # pyright: ignore[reportMissingParameterType]
-        for path in real_paths(*args, **kwargs):
-            counters.paths += 1
-            yield path
-
-    def counted_reach(*args, **kwargs):  # pyright: ignore[reportMissingParameterType]
-        counters.reach_calls += 1
-        return real_reach(*args, **kwargs)
-
-    def counted_escape(*args, **kwargs):  # pyright: ignore[reportMissingParameterType]
-        counters.escape_calls += 1
-        return real_escape(*args, **kwargs)
-
-    # `expand_reach` resolves `bounded_simple_paths` as a module global at call
-    # time, so patching the module reaches inside it.
-    spatial_module.bounded_simple_paths = counted_paths  # pyright: ignore[reportAttributeAccessIssue]
-    automaton_module.expand_reach = counted_reach  # pyright: ignore[reportAttributeAccessIssue]
-    automaton_module.expand_escape = counted_escape  # pyright: ignore[reportAttributeAccessIssue]
-    try:
-        yield counters
-    finally:
-        spatial_module.bounded_simple_paths = real_paths  # pyright: ignore[reportAttributeAccessIssue]
-        automaton_module.expand_reach = real_reach  # pyright: ignore[reportAttributeAccessIssue]
-        automaton_module.expand_escape = real_escape  # pyright: ignore[reportAttributeAccessIssue]
 
 
 @dataclass
@@ -132,6 +84,15 @@ class RunRecord:
     """Process-wide high-water mark, so it includes anything measured earlier in
     the same process -- notably a JVM once one has been started."""
 
+    outcome: str = "ok"
+    """``ok`` if the run produced a verdict, ``budget_exceeded`` if a transition ran
+    out of its path allowance. On ``budget_exceeded`` the verdict is meaningless and
+    the timings cover only the steps completed before the refusal; ``steps`` says how
+    many those were and ``paths`` how much enumeration they bought."""
+
+    path_budget: int = 0
+    """The per-transition allowance in force, or ``0`` for unlimited."""
+
     @property
     def seconds_per_step(self) -> float:
         return self.mean_nanos * 1e-9
@@ -168,11 +129,16 @@ def measure_run(
     ego: Location,
     *,
     collect_steps: bool = False,
+    path_budget: int | None = None,
 ) -> RunResult:
     """Monitor ``scenario`` at ``ego`` and record what it cost.
 
+    A run that exceeds its path budget still returns a record: the steps completed
+    before the refusal are the measurement, and ``outcome`` marks the verdict absent.
+
     :param collect_steps: keep a record per timestep as well as the summary. Traces
         here run to thousands of steps, so this is off by default.
+    :param path_budget: paths one transition may enumerate; unlimited by default.
     """
     algebra = BooleanAlgebra[State]()
     label_fn = scenario.make_label_fn(ego)
@@ -185,6 +151,7 @@ def measure_run(
         locations=scenario.locations,
         dist_attr=scenario.dist_attr,
         ego=ego,
+        path_budget=path_budget,
     )
     monitor = Monitor(machine)
     build_nanos = perf_counter_ns() - build_start
@@ -194,33 +161,41 @@ def measure_run(
     steps: list[StepRecord] = []
     peak_nodes = peak_pending = 0
 
-    with spatial_counters() as counters:
-        for index, graph in enumerate(scenario.graphs):
-            before = counters.paths
-            start = perf_counter_ns()
+    stats = machine.stats
+    outcome = "ok"
+    verdict = False
+    for index, graph in enumerate(scenario.graphs):
+        before = stats.paths
+        start = perf_counter_ns()
+        try:
             monitor.step(graph)
-            elapsed = perf_counter_ns() - start
+        except PathBudgetExceeded:
+            # The step is abandoned, so it is not timed: a partial step would drag
+            # the percentiles towards a duration that bought no transition.
+            outcome = "budget_exceeded"
+            break
+        elapsed = perf_counter_ns() - start
 
-            timings.append(elapsed)
-            nodes = monitor.state.node_count()
-            pending = len(monitor.pending)
-            peak_nodes = max(peak_nodes, nodes)
-            peak_pending = max(peak_pending, pending)
-            if collect_steps:
-                steps.append(
-                    StepRecord(
-                        scenario=scenario.name,
-                        spec=spec_name,
-                        ego=ego,
-                        step=index,
-                        nanos=elapsed,
-                        nodes=nodes,
-                        pending=pending,
-                        paths=counters.paths - before,
-                    )
+        timings.append(elapsed)
+        nodes = monitor.state.node_count()
+        pending = len(monitor.pending)
+        peak_nodes = max(peak_nodes, nodes)
+        peak_pending = max(peak_pending, pending)
+        if collect_steps:
+            steps.append(
+                StepRecord(
+                    scenario=scenario.name,
+                    spec=spec_name,
+                    ego=ego,
+                    step=index,
+                    nanos=elapsed,
+                    nodes=nodes,
+                    pending=pending,
+                    paths=stats.paths - before,
                 )
+            )
+    if outcome == "ok":
         verdict = bool(monitor.verdict())
-        totals = Counters(counters.reach_calls, counters.escape_calls, counters.paths)
 
     record = RunRecord(
         backend="automaton",
@@ -244,9 +219,11 @@ def measure_run(
         peak_nodes=peak_nodes,
         final_nodes=monitor.state.node_count(),
         peak_pending=peak_pending,
-        reach_calls=totals.reach_calls,
-        escape_calls=totals.escape_calls,
-        paths=totals.paths,
+        reach_calls=stats.reach_calls,
+        escape_calls=stats.escape_calls,
+        paths=stats.paths,
         peak_rss_bytes=peak_rss(),
+        outcome=outcome,
+        path_budget=path_budget or 0,
     )
     return RunResult(record=record, steps=steps)
