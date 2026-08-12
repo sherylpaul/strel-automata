@@ -165,6 +165,10 @@ def build_main_suite(args: argparse.Namespace) -> list[tuple[Scenario, SpecSet]]
                 # One unusable run must not take the other 99 with it.
                 print(f"skip: {err}", file=sys.stderr)
                 continue
+            except FileNotFoundError as err:
+                # A dataset may hold only one dimension, as the density sweep does.
+                print(f"skip: {err}", file=sys.stderr)
+                continue
             suite.append((scenario, default_specs(scenario.steps)))
     return suite
 
