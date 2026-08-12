@@ -46,37 +46,19 @@ TRAJECTORY_ROOT = Path("trajectory_data")
 type SpecSet = list[tuple[str, STRELExpr[str]]]
 
 
-def _raise_recursion_limit(steps: int) -> None:
-    """Give the bounded specifications enough stack to be rewritten.
-
-    A bounded always unrolls into one nested operator per step, and ``to_spltl``
-    normalises the result by recursing over that nesting, so a trace of a few
-    hundred steps exhausts CPython's default 1000-frame limit. The limit is
-    arbitrary rather than a real bound; the depth here is a few thousand frames
-    at most, well inside the C stack.
-    """
-    needed = 1000 + 4 * steps
-    if sys.getrecursionlimit() < needed:
-        sys.setrecursionlimit(needed)
-
-
 def default_specs(steps: int) -> SpecSet:
     """The specifications the trajectory data can label.
 
-    ``escape_cluster`` and ``surround`` appear twice. The unbounded form is the cost
-    measurement, and MoonLight refuses it for want of a finite horizon. The bounded
-    form is the same property with the always cut to ``steps - 1``, which spans the
-    whole trace: over a trace this length the two agree, but the bounded one has a
-    finite horizon and so is the one both monitors can be compared on.
+    All six are monitorable by both backends. MoonLight has a dedicated
+    implementation for an unbounded temporal operator, reached by omitting the
+    interval rather than writing ``[0, inf]``; its only real limit is a *bounded*
+    interval that outruns the trace, which
+    :py:func:`bench.baselines.moonlight.unmonitorable` still refuses.
 
-    The bounded form is not free. A bounded interval unrolls into one state per step
-    where an unbounded always needs only one, which is a cost worth reporting rather
-    than hiding.
-
-    :param steps: the length of the trace these will be monitored against.
+    :param steps: the length of the trace these will be monitored against, kept
+        for callers that size a specification against it.
     """
-    horizon = max(steps - 1, 1)
-    _raise_recursion_limit(steps)
+    del steps
     return [
         ("phi1_establish_communication", establish_communication()),
         ("phi2_reach_avoid", reach_avoid()),
@@ -84,15 +66,6 @@ def default_specs(steps: int) -> SpecSet:
         ("mutual_reach", mutual_reach(3, 2)),
         ("escape_cluster", escape_cluster()),
         ("surround", surround()),
-        ("escape_cluster_bounded", escape_cluster(horizon=horizon)),
-        ("surround_bounded", surround(horizon=horizon)),
-        # phi1's own F[0,100] already eats 100 steps of the horizon budget, so the
-        # always is bounded to what is left rather than to the whole trace.
-        (
-            "phi1_establish_communication_bounded",
-            establish_communication(always_horizon=max(horizon - 100, 1)),
-        ),
-        ("phi2_reach_avoid_bounded", reach_avoid(horizon=horizon)),
     ]
 
 
@@ -118,7 +91,9 @@ def parse_runs(spec: str) -> list[int]:
 
 
 def _iter_specs(
-    scenarios: Sequence[tuple[Scenario, SpecSet]], egos: int | None
+    scenarios: Sequence[tuple[Scenario, SpecSet]],
+    egos: int | None,
+    wanted: Sequence[str] | None = None,
 ) -> Iterator[tuple[Scenario, str, STRELExpr[str], list[int]]]:
     """Each specification a scenario can label, with the egos to monitor it at.
 
@@ -128,6 +103,8 @@ def _iter_specs(
     for scenario, specs in scenarios:
         chosen = list(scenario.egos if egos is None else scenario.egos[:egos])
         for name, expr in specs:
+            if wanted is not None and name not in wanted:
+                continue
             atoms: Iterator[Variable[str] | Not[Any]] = expr.atomic_predicates(
                 assume_nnf=False
             )
@@ -195,6 +172,8 @@ def build_swarmlab_suite(args: argparse.Namespace) -> list[tuple[Scenario, SpecS
             ("phi1_establish_communication", establish_communication()),
             ("phi2_reach_avoid", reach_avoid()),
         ]
+        if args.specs is not None:
+            specs = [item for item in specs if item[0] in args.specs]
         suite.append((scenario, specs))
     return suite
 
@@ -394,6 +373,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--trajectory-root", type=Path, default=TRAJECTORY_ROOT)
     parser.add_argument(
+        "--specs",
+        default=None,
+        help="comma-separated specification names to run; default is all of them."
+        " Splitting an expensive specification into its own invocation is how the"
+        " suite is parallelised, since one process runs its specifications in turn.",
+    )
+    parser.add_argument(
         "--algebra",
         choices=("boolean", "lattice"),
         default="boolean",
@@ -437,6 +423,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ValueError as err:
         parser.error(str(err))
 
+    if args.specs is not None:
+        args.specs = [name.strip() for name in args.specs.split(",") if name.strip()]
+        known = {name for name, _ in default_specs(100)}
+        if unknown := set(args.specs) - known:
+            parser.error(
+                f"unknown specification(s) {sorted(unknown)}; known: {sorted(known)}"
+            )
+
     builders = {
         "main": build_main_suite,
         "sweep": build_sweep_suite,
@@ -454,7 +448,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # timing in this process is suspect. Stop measuring that scenario rather than
     # report numbers taken against a competing thread.
     poisoned: set[str] = set()
-    for scenario, name, expr, chosen in _iter_specs(scenarios, egos):
+    for scenario, name, expr, chosen in _iter_specs(scenarios, egos, args.specs):
         if "automaton" in backends:
             aborted = 0
             for ego in chosen:

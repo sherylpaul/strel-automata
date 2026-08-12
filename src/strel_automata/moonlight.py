@@ -121,6 +121,30 @@ def _span(interval: TimeInterval | DistanceInterval) -> str:
     return f"[{lower}, {upper}]"
 
 
+def _unbounded(interval: TimeInterval | DistanceInterval) -> bool:
+    """Whether the interval constrains nothing, i.e. it is ``[0, inf]``."""
+    start = interval.start
+    end = interval.end
+    lower_open = start is None or float(start) == 0.0
+    upper_open = end is None or math.isinf(float(end))
+    return lower_open and upper_open
+
+
+def _optional_span(interval: TimeInterval | DistanceInterval) -> str:
+    """A span for an operator whose interval the grammar makes optional.
+
+    MoonLight keeps a separate unbounded implementation for these, reached only by
+    omitting the interval: ``globally`` with no interval folds over the whole
+    remaining signal, while ``globally [0, inf]`` goes through the bounded sliding
+    window, whose upper bound would run past the end of a finite trace. Emitting
+    nothing is therefore not cosmetic -- it selects a different algorithm.
+
+    Returns a trailing-spaced span, or the empty string when there is nothing to
+    constrain.
+    """
+    return "" if _unbounded(interval) else f"{_span(interval)} "
+
+
 def _render(expr: Expr, threshold: float, edge_attr: str) -> str:
     def sub(node: Expr) -> str:
         return _render(node, threshold, edge_attr)
@@ -149,13 +173,13 @@ def _render(expr: Expr, threshold: float, edge_attr: str) -> str:
             return f"({sub(lhs)} -> {sub(rhs)})"
 
         case Eventually(arg=arg, interval=interval):
-            return f"(eventually {_span(interval)} {sub(arg)})"
+            return f"(eventually {_optional_span(interval)}{sub(arg)})"
 
         case Always(arg=arg, interval=interval):
-            return f"(globally {_span(interval)} {sub(arg)})"
+            return f"(globally {_optional_span(interval)}{sub(arg)})"
 
         case Until(lhs=lhs, rhs=rhs, interval=interval):
-            return f"({sub(lhs)} until {_span(interval)} {sub(rhs)})"
+            return f"({sub(lhs)} until {_optional_span(interval)}{sub(rhs)})"
 
         case Next(arg=arg, steps=steps):
             # MoonLight has one `next`, with no weak/strong distinction, so a
@@ -163,10 +187,10 @@ def _render(expr: Expr, threshold: float, edge_attr: str) -> str:
             return "(" + "next " * (steps or 1) + sub(arg) + ")"
 
         case Somewhere(arg=arg, interval=interval, dist_fn=fn):
-            return f"(somewhere({metric(fn)}) {_span(interval)} {sub(arg)})"
+            return f"(somewhere({metric(fn)}) {_optional_span(interval)}{sub(arg)})"
 
         case Everywhere(arg=arg, interval=interval, dist_fn=fn):
-            return f"(everywhere({metric(fn)}) {_span(interval)} {sub(arg)})"
+            return f"(everywhere({metric(fn)}) {_optional_span(interval)}{sub(arg)})"
 
         case Escape(arg=arg, interval=interval, dist_fn=fn):
             return f"(escape({metric(fn)}) {_span(interval)} {sub(arg)})"

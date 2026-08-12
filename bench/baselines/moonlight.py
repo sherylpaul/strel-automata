@@ -25,6 +25,7 @@ from typing import Any
 
 import numpy as np
 import numpy.typing as npt
+from logic_asts.ltl import Always, Eventually, Next, Until, WeakUntil
 from logic_asts.strel import STRELExpr
 
 from bench.measure import RunRecord, peak_rss
@@ -32,10 +33,27 @@ from bench.scenarios import Scenario
 from strel_automata.moonlight import signal_variables, to_moonlight
 from strel_automata.spatial import Location
 
+MARKER_SENTINEL = 1e6
+"""Finite stand-in for an infinite label when handing a signal to MoonLight.
+
+The lattice algebra gives a marker predicate the lattice bounds, which are
+``+/-inf``. Our own monitor is fine with that, but MoonLight's min-max segment
+arithmetic is not: an unbounded-distance ``escape`` over an all-``+inf`` signal
+does not terminate, which is how ``escape_cluster`` came to exhaust a 300s guard
+on every run while costing 0.14s under the Boolean algebra.
+
+Any value that dominates every metric margin preserves the max-min result, since
+a marker then still never decides a fold. Margins here are distances in an arena
+of a few hundred units, so 1e6 is far above them and far below the range of a
+double.
+"""
+
 __all__ = [
+    "MARKER_SENTINEL",
     "MoonlightNoVerdict",
     "MoonlightResult",
     "MoonlightTimeout",
+    "bounded_temporal_reach",
     "measure_moonlight",
     "scenario_to_inputs",
     "unmonitorable",
@@ -58,18 +76,75 @@ class MoonlightTimeout(MoonlightNoVerdict):
         self.ego: Location = ego
 
 
+def bounded_temporal_reach[AP: Hashable](expr: STRELExpr[AP]) -> float:
+    """The furthest into the future any *bounded* temporal operator looks.
+
+    Not the same as ``expr.horizon()``: an unbounded operator anywhere makes the
+    horizon infinite, which would mask a bounded operator nested inside it. It is
+    the bounded ones that matter here, because each is a sliding window that has
+    to fit in what remains of the trace.
+
+    Nesting is summed along a path, since an outer window shifts an inner one.
+    Distance intervals on the spatial operators are ignored: they constrain the
+    graph, not the trace.
+    """
+
+    def walk(node: object) -> float:
+        reach = 0.0
+        match node:
+            case Always(interval=interval) | Eventually(interval=interval):
+                reach = _finite_end(interval)
+            case Until(interval=interval) | WeakUntil(interval=interval):
+                reach = _finite_end(interval)
+            case Next(steps=steps):
+                reach = float(steps or 1)
+        children = getattr(node, "children", None)
+        if callable(children):
+            below = [walk(child) for child in children()]
+            return reach + (max(below) if below else 0.0)
+        return reach
+
+    return walk(expr)
+
+
+def _finite_end(interval: object) -> float:
+    end = getattr(interval, "end", None)
+    if end is None:
+        return 0.0
+    value = float(end)
+    return 0.0 if math.isinf(value) else value
+
+
 def unmonitorable[AP: Hashable](expr: STRELExpr[AP], steps: int) -> str | None:
     """Why MoonLight cannot monitor ``expr`` over ``steps`` samples, if it cannot.
 
-    Being offline, MoonLight has no end-of-trace convention: a formula whose
-    horizon outruns the trace yields an empty signal, and converting that to an
-    array throws a NullPointerException out of the JVM. Better to say so first.
+    The constraint is a *bounded* temporal interval that outruns the trace, not an
+    unbounded one. A bounded future operator is a sliding window over
+    ``[t + a, t + b]``, so once ``b`` exceeds the remaining samples its result
+    signal is empty, and either converting that to an array or feeding it to an
+    enclosing operator throws a NullPointerException out of the JVM.
+
+    An unbounded operator has its own implementation, which folds over whatever
+    remains of the signal and shrinks nothing, so it is monitorable on any trace.
+    ``strel_automata.moonlight`` emits it without an interval to reach that
+    implementation: ``globally [0, inf]`` would take the sliding-window path with
+    an upper bound past the end of the trace, and fail exactly as above.
+
+    The test is on the bounded operators alone. ``expr.horizon()`` is infinite as
+    soon as anything is unbounded, which would hide a bounded operator nested
+    underneath -- and that nesting is precisely how the failure shows up, since
+    the empty signal surfaces inside the enclosing unbounded operator.
+
+    Whether MoonLight's finite-trace reading of an unbounded operator agrees with
+    the automaton's weak/strong ``Next`` is a separate question, and the point of
+    comparing them.
     """
-    horizon = expr.horizon()
-    if not math.isfinite(horizon):
-        return f"unbounded horizon over a finite {steps}-step trace"
-    if horizon >= steps:
-        return f"horizon {horizon:g} needs more than the {steps} steps available"
+    reach = bounded_temporal_reach(expr)
+    if reach >= steps:
+        return (
+            f"a bounded temporal operator looks {reach:g} steps ahead,"
+            f" more than the {steps} available"
+        )
     return None
 
 
@@ -125,7 +200,7 @@ def scenario_to_inputs(
 
     signal = [
         [
-            [float(label_fn(scenario.graphs[t], loc, ap)) for ap in variables]
+            [_finite(label_fn(scenario.graphs[t], loc, ap)) for ap in variables]
             for t in range(scenario.steps)
         ]
         for loc in range(scenario.locations)
@@ -162,6 +237,14 @@ class MoonlightResult:
         self.build_nanos: int = build_nanos
         self.monitor_nanos: int = monitor_nanos
         self.batched: bool = batched
+
+
+def _finite(label: bool | float) -> float:
+    """A label as a float MoonLight can work with, infinities clamped."""
+    value = float(label)
+    if math.isinf(value):
+        return math.copysign(MARKER_SENTINEL, value)
+    return value
 
 
 def _densify(result: npt.NDArray[np.float64], steps: int) -> npt.NDArray[np.float64]:

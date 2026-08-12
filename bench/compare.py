@@ -32,6 +32,7 @@ from logic_asts.base import Literal as BoolLiteral
 from logic_asts.spec import Expr
 from logic_asts.strel import Escape, Everywhere, Reach, Somewhere, STRELExpr
 
+from bench.baselines.moonlight import MARKER_SENTINEL
 from bench.measure import measure_run
 from bench.run import build_main_suite, default_specs, parse_runs
 from bench.scenarios import Scenario
@@ -295,15 +296,25 @@ def compare_verdicts(
         raw = row.get("robustness", "")
         return float(raw) if raw not in ("", "None") else row["verdict"] == "True"
 
+    def clamp(value: float) -> float:
+        """An infinite label reaches MoonLight as a finite sentinel, so the two
+        monitors report different numbers for the same saturated value."""
+        if math.isinf(value):
+            return math.copysign(MARKER_SENTINEL, value)
+        return value
+
     def same(left: bool | float, right: bool | float) -> bool:
         if isinstance(left, bool) or isinstance(right, bool):
             return bool(left) == bool(right)
-        if math.isinf(left) or math.isinf(right):
-            return left == right
-        return abs(left - right) <= tolerance
+        return abs(clamp(left) - clamp(right)) <= tolerance
 
     verdicts: dict[tuple[str, str, str], dict[str, bool | float]] = {}
     for row in rows:
+        # A refused run abandoned its fold partway, so its verdict is a bound
+        # rather than a value. Comparing it would count enumeration cost as
+        # disagreement.
+        if row.get("outcome", "ok") != "ok":
+            continue
         key = (row["scenario"], row["spec"], row["ego"])
         verdicts.setdefault(key, {})[row["backend"]] = value(row)
 
@@ -435,6 +446,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     # build_main_suite reads this to pick the labelling; the ground truth itself is
     # Boolean, so the spatial check compares against Boolean labels either way.
     parser.add_argument(
+        "--specs",
+        default=None,
+        help="comma-separated specification names, matching the bench.run stage",
+    )
+    parser.add_argument(
         "--algebra",
         choices=("boolean", "lattice"),
         default="boolean",
@@ -460,6 +476,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         agreements: list[Agreement] = []
         for scenario, _ in suite:
             for name, expr in default_specs(scenario.steps):
+                if args.specs and name not in args.specs.split(","):
+                    continue
                 atoms = {
                     str(n.name) for n in expr.iter_subtree() if isinstance(n, Variable)
                 }
