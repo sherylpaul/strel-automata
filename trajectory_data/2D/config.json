@@ -1,0 +1,28 @@
+{
+  "agents": 100,
+  "horizon": 500,
+  "x_bounds": [
+    -50.0,
+    50.0
+  ],
+  "y_bounds": [
+    -50.0,
+    50.0
+  ],
+  "theta_bounds": [
+    0.0,
+    6.283185307179586
+  ],
+  "speed_bounds": [
+    0.0,
+    10.0
+  ],
+  "turn_bounds": [
+    -0.7853981633974483,
+    0.7853981633974483
+  ],
+  "sensing_threshold": 20.0,
+  "communication_threshold": 28.0,
+  "fov_angle": 0.7853981633974483,
+  "kind": "2D"
+}

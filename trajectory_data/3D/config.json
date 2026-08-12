@@ -1,0 +1,14 @@
+{
+  "sphere_agents": 20,
+  "free_agents": 10,
+  "horizon": 500,
+  "sphere_radius": 30.0,
+  "free_lower": 40.0,
+  "free_upper": 60.0,
+  "sphere_max_angle_change": 0.39269908169872414,
+  "free_max_angle_change": 0.3141592653589793,
+  "free_max_radius_change": 0.5,
+  "sensing_threshold": 20.0,
+  "communication_threshold": 33.0,
+  "kind": "3D"
+}
