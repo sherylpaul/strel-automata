@@ -622,7 +622,11 @@ wheels = [
 [[package]]
 name = "pollywog"
 version = "0.1.0"
-source = { git = "https://git.anandb.dev/pollywog.git#3673b88fc208950ebf258852e30c66f87a9d7607" }
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b4/54/0e203c8e1f7e75c8bf16c6eccdad9a1654ca7d535f7ad93f4f87ba3d6366/pollywog-0.1.0-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:270fa3aeade22172977f476385bbaaa250aa641c0fe8a1dcd6b922bdee93ed0f", size = 490250, upload-time = "2026-08-12T04:25:34.15Z" },
+    { url = "https://files.pythonhosted.org/packages/8b/2d/6b2bae3cf1c84c852ec525d4ad7c0aa47ca6f16332abc6d98a42c4c7c2d0/pollywog-0.1.0-cp312-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:f6f7f9dd46e19b7b224d674b9de7ef823d294e0dd2e21a3ae742f36b0c12bb8e", size = 970372, upload-time = "2026-08-12T04:25:36.355Z" },
+]
 
 [[package]]
 name = "prompt-toolkit"
@@ -876,7 +880,7 @@ requires-dist = [
     { name = "moonlight", specifier = ">=0.3.1" },
     { name = "networkx", specifier = ">=3.6.1" },
     { name = "numpy", specifier = ">=2.5.2" },
-    { name = "pollywog", git = "https://git.anandb.dev/pollywog.git" },
+    { name = "pollywog", specifier = ">=0.1.0" },
     { name = "scipy", specifier = ">=1.18.0" },
 ]
 

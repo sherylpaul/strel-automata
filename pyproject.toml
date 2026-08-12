@@ -11,7 +11,7 @@ dependencies = [
   "moonlight>=0.3.1",
   "networkx>=3.6.1",
   "numpy>=2.5.2",
-  "pollywog",
+  "pollywog>=0.1.0",
   "scipy>=1.18.0",
 ]
 
@@ -19,8 +19,6 @@ dependencies = [
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
-[tool.uv.sources]
-pollywog = { git = "https://git.anandb.dev/pollywog.git" }
 
 [dependency-groups]
 dev = [
