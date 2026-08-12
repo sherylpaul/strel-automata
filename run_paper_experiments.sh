@@ -14,6 +14,7 @@
 # its slowest stage. Set PIN=0 if taskset is unavailable.
 #
 # Assumes the JDK group is present (uv sync --group jdk) for the MoonLight stages.
+# Set PYTHON to override the interpreter, e.g. PYTHON="uv run python".
 set -uo pipefail
 
 RUNS=${RUNS:-1-100}        # main table: the caption's 500 traces/row = 100 runs x 5 egos
@@ -29,6 +30,27 @@ OUT=${OUT:-results/paper}
 LOG="$OUT/REPORT.txt"
 
 mkdir -p "$OUT"
+
+# Pick an interpreter that can actually import the benchmark. A bare "python" is
+# absent on many systems, and a uv project keeps its venv off PATH entirely.
+if [ -n "${PYTHON:-}" ]; then
+  read -r -a PY <<<"$PYTHON"
+elif [ -x .venv/bin/python ]; then
+  PY=(.venv/bin/python)
+elif command -v uv >/dev/null && [ -f pyproject.toml ]; then
+  PY=(uv run python)
+elif command -v python3 >/dev/null; then
+  PY=(python3)
+else
+  PY=(python)
+fi
+
+if ! "${PY[@]}" -c 'import bench.run, bench.compare, bench.dataset_stats' 2>/dev/null; then
+  echo "error: ${PY[*]} cannot import the benchmark. Run from the repo root, or set" >&2
+  echo "       PYTHON, for example: PYTHON='uv run python' $0" >&2
+  exit 1
+fi
+echo "interpreter: ${PY[*]}"
 CAP=(); [ -n "$STEPS" ] && CAP=(--max-steps "$STEPS")
 NAMES=(); DIRS=()
 
@@ -42,6 +64,10 @@ if [ -z "$POOL" ]; then
   [ "${POOL:-0}" -gt 0 ] 2>/dev/null || POOL=$(nproc)
 fi
 command -v taskset >/dev/null || PIN=0
+if [ "$(nproc)" -lt "$JOBS" ]; then
+  echo "warning: only $(nproc) cpus visible to this shell but JOBS=$JOBS;" >&2
+  echo "         check for a cgroup or srun allocation limiting affinity." >&2
+fi
 SLOT=0
 pin() {  # taskset prefix for the next stage, when pinning
   if [ "$PIN" = 1 ] && [ "$JOBS" -gt 1 ]; then
@@ -56,10 +82,10 @@ run() {  # run <name> <subdir> <bench.run args...>
   local name=$1 dir=$2; shift 2
   NAMES+=("$name"); DIRS+=("$dir")
   mkdir -p "$OUT/$dir"
-  printf 'cmd: python -m bench.run %s\n\n' "$*" >"$OUT/$dir/stage.log"
+  printf 'cmd: %s -m bench.run %s\n\n' "${PY[*]}" "$*" >"$OUT/$dir/stage.log"
   echo ">>> $name"
   # shellcheck disable=SC2068,SC2046
-  { $(pin) python -m bench.run $@ "${CAP[@]}" --out "$OUT/$dir" \
+  { $(pin) "${PY[@]}" -m bench.run $@ "${CAP[@]}" --out "$OUT/$dir" \
       >>"$OUT/$dir/stage.log" 2>&1; } &
   throttle
 }
@@ -71,7 +97,7 @@ cmp_stage() {  # cmp_stage <dir> [extra args...]
   mkdir -p "$OUT/cmp-$dir"
   echo ">>> compare / $dir"
   # shellcheck disable=SC2068,SC2046
-  { $(pin) python -m bench.compare --runs "$RUNS" --spatial --spatial-steps 12 \
+  { $(pin) "${PY[@]}" -m bench.compare --runs "$RUNS" --spatial --spatial-steps 12 \
       "${CAP[@]}" $@ --out "$OUT/$dir" >"$OUT/cmp-$dir/stage.log" 2>&1; } &
   throttle
 }
@@ -102,7 +128,7 @@ if [ "$STAGES" = all ]; then
   # Generation is serial and must finish before its stage runs.
   for r in 5 10 15 20 25 30; do
     root=".cache/density/r$r"
-    [ -f "$root/2D/traj_1.npz" ] || python -m bench.generate --dim 2D --runs 5 \
+    [ -f "$root/2D/traj_1.npz" ] || "${PY[@]}" -m bench.generate --dim 2D --runs 5 \
       --sensing-threshold "$r" --communication-threshold "$((r + 8))" --out "$root" \
       >>"$OUT/generate.log" 2>&1
   done
@@ -142,16 +168,17 @@ wait
 # ------------------------------------------------------------- dataset description
 mkdir -p "$OUT/dataset"
 NAMES+=("dataset statistics"); DIRS+=("dataset")
-python -m bench.dataset_stats >"$OUT/dataset/stage.log" 2>&1
+"${PY[@]}" -m bench.dataset_stats >"$OUT/dataset/stage.log" 2>&1
 cat trajectory_data/STATISTICS.rst >>"$OUT/dataset/stage.log"
 
 mkdir -p "$OUT/env"
 NAMES+=("environment"); DIRS+=("env")
 {
-  python -c 'import platform,sys; print(platform.platform()); print(sys.version)'
-  python -c 'import numpy, networkx; print("numpy", numpy.__version__, "networkx", networkx.__version__)'
+  "${PY[@]}" -c 'import platform,sys; print(platform.platform()); print(sys.version)'
+  "${PY[@]}" -c 'import numpy, networkx; print("numpy", numpy.__version__, "networkx", networkx.__version__)'
   git rev-parse --short HEAD 2>/dev/null | sed 's/^/commit /'
-  echo "threads $(nproc), physical cores $POOL, JOBS=$JOBS, PIN=$PIN"
+  echo "interpreter ${PY[*]}"
+  echo "usable cpus $(nproc), physical cores $POOL, JOBS=$JOBS, PIN=$PIN"
   echo "RUNS=$RUNS EGOS=$EGOS BUDGET=$BUDGET STEPS=${STEPS:-full}"
 } >"$OUT/env/stage.log" 2>&1
 
