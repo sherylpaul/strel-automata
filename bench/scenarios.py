@@ -8,6 +8,7 @@ stateless and the trace is built once and reused.
 from __future__ import annotations
 
 import itertools
+import json
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,10 +17,15 @@ from typing import cast
 import numpy as np
 
 from strel_automata.automaton import LabelFn
-from strel_automata.data import Dimension, load_run
+from strel_automata.data import Dimension, build_graphs, load_run
 from strel_automata.spatial import Location, SpatialModel
 
-__all__ = ["DegenerateTrace", "Scenario", "trajectory_scenario"]
+__all__ = [
+    "DegenerateTrace",
+    "Scenario",
+    "swarmlab_scenario",
+    "trajectory_scenario",
+]
 
 
 class DegenerateTrace(Exception):
@@ -171,6 +177,99 @@ def trajectory_scenario(
         locations=run.num_agents,
         make_label_fn=make_label_fn,
         egos=list(range(run.num_agents)),
+        dist_attr="hops",
+        predicates=frozenset(
+            {"goal", "obstacle", "label_agent", "drone", "groundstation"}
+        ),
+    )
+    scenario.check_dynamic()
+    return scenario
+
+
+def swarmlab_scenario(
+    root: Path | str,
+    index: int = 1,
+    *,
+    goal_radius: float = 20.0,
+    max_steps: int | None = None,
+) -> Scenario:
+    """Build a scenario from a converted SwarmLab run.
+
+    Unlike :func:`trajectory_scenario`, the goal and the obstacles are read from
+    the map written beside the archives rather than fixed in code, because a
+    SwarmLab arena places them where the map says. The archives are read directly
+    rather than through :func:`load_run`, since these runs are indexed by map
+    rather than split across a ``2D``/``3D`` directory.
+
+    Locations are the ground stations followed by the drones, matching
+    :mod:`bench.swarmlab`. Only the drones are egos: the specifications are
+    written about drones, and a station never moves.
+
+    :param root: the directory holding ``traj_``/``graph_``/``map_`` archives.
+    :param goal_radius: drones nearer the goal than this satisfy ``goal``. The
+        original pipeline used 0.5m, which no drone ever achieved.
+    :raises FileNotFoundError: if either archive of the pair is missing.
+    :raises DegenerateTrace: if the resulting trace never changes.
+    """
+    base = Path(root)
+    traj_path = base / f"traj_{index}.npz"
+    graph_path = base / f"graph_{index}.npz"
+    for path in (traj_path, graph_path):
+        if not path.is_file():
+            raise FileNotFoundError(f"swarmlab: no such run archive: {path}")
+
+    with np.load(traj_path) as archive:
+        trajectories = np.asarray(archive["trajectories"], dtype=np.float64)
+    with np.load(graph_path) as archive:
+        sensing = np.asarray(archive["G_sense"], dtype=np.float64)
+        distances = np.asarray(archive["G_dist"], dtype=np.float64)
+
+    description = json.loads((base / f"map_{index}.json").read_text())
+    stations = int(description["num_stations"])
+    goal = np.asarray(description["goal"], dtype=float)
+    buildings = np.asarray(description["buildings"], dtype=float).reshape(-1, 2)
+    # The map records a full width; a footprint radius is half of it.
+    obstacle_radius = float(description["building_width"]) / 2.0
+
+    # The communication graph is symmetric, so there is no direction to reverse.
+    built = build_graphs(sensing, distances, directed=False, dist_attr="dist")
+    graphs = built if max_steps is None else built[:max_steps]
+    for step, graph in enumerate(graphs):
+        for _, _, data in graph.edges(data=True):
+            data.update(hop=1.0, hops=1.0)
+        for loc in graph.nodes:
+            position = trajectories[step, loc, :2]
+            graph.nodes[loc]["dist_to_goal"] = float(np.hypot(*(position - goal)))
+            # Negative clearance means the location is inside a footprint. The
+            # original took an absolute value here, which made `obstacle` true
+            # only on the boundary and so never true in practice.
+            gaps = np.hypot(*(buildings - position).T) - obstacle_radius
+            graph.nodes[loc]["clearance"] = float(gaps.min()) if gaps.size else np.inf
+
+    def make_label_fn(ego: Location) -> LabelFn[str]:
+        def label_fn(graph: SpatialModel, loc: Location, ap: str) -> bool:
+            match ap:
+                case "goal":
+                    return graph.nodes[loc]["dist_to_goal"] < goal_radius
+                case "obstacle":
+                    return graph.nodes[loc]["clearance"] <= 0.0
+                case "label_agent":
+                    return loc == ego
+                case "drone":
+                    return loc >= stations
+                case "groundstation":
+                    return loc < stations
+                case _:
+                    raise KeyError(f"scenario: no label for {ap!r}")
+
+        return label_fn
+
+    scenario = Scenario(
+        name=f"swarmlab_map{index}",
+        graphs=graphs,
+        locations=int(trajectories.shape[1]),
+        make_label_fn=make_label_fn,
+        egos=list(range(stations, int(trajectories.shape[1]))),
         dist_attr="hops",
         predicates=frozenset(
             {"goal", "obstacle", "label_agent", "drone", "groundstation"}

@@ -22,7 +22,12 @@ from logic_asts.base import Not, Variable
 from logic_asts.strel import STRELExpr
 
 from bench.measure import RunRecord, RunResult, StepRecord, measure_run
-from bench.scenarios import DegenerateTrace, Scenario, trajectory_scenario
+from bench.scenarios import (
+    DegenerateTrace,
+    Scenario,
+    swarmlab_scenario,
+    trajectory_scenario,
+)
 from strel_automata import (
     escape_cluster,
     establish_communication,
@@ -135,6 +140,32 @@ def build_main_suite(args: argparse.Namespace) -> list[tuple[Scenario, SpecSet]]
                 print(f"skip: {err}", file=sys.stderr)
                 continue
             suite.append((scenario, default_specs(scenario.steps)))
+    return suite
+
+
+def build_swarmlab_suite(args: argparse.Namespace) -> list[tuple[Scenario, SpecSet]]:
+    """Every specification against each converted SwarmLab map.
+
+    One scenario per map rather than per seeded repetition, so ``--runs`` selects
+    maps here. Only the two specifications the paper states for this domain are
+    monitored; the rest are written against the synthetic datasets.
+    """
+    suite: list[tuple[Scenario, SpecSet]] = []
+    root = Path(args.trajectory_root) / "swarmlab"
+    for index in args.runs:
+        try:
+            scenario = swarmlab_scenario(root, index, max_steps=args.max_steps)
+        except FileNotFoundError as err:
+            print(f"skip: {err}", file=sys.stderr)
+            continue
+        except DegenerateTrace as err:
+            print(f"skip: {err}", file=sys.stderr)
+            continue
+        specs: SpecSet = [
+            ("phi1_establish_communication", establish_communication()),
+            ("phi2_reach_avoid", reach_avoid()),
+        ]
+        suite.append((scenario, specs))
     return suite
 
 
@@ -260,7 +291,9 @@ def summarise(records: list[RunRecord]) -> None:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=Path("results"))
-    parser.add_argument("--suite", choices=("main", "sweep"), default="main")
+    parser.add_argument(
+        "--suite", choices=("main", "sweep", "swarmlab"), default="main"
+    )
     parser.add_argument("--trajectory-root", type=Path, default=TRAJECTORY_ROOT)
     parser.add_argument("--run", type=int, default=1, help="trajectory run index")
     parser.add_argument(
@@ -268,7 +301,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="run selection like 1-100 or 1-5,20; overrides --run",
     )
-    parser.add_argument("--max-steps", type=int, default=200)
+    parser.add_argument(
+        "--max-steps",
+        type=int,
+        default=None,
+        help="truncate every trace to this many steps (default: the whole trace)",
+    )
     parser.add_argument(
         "--path-budget",
         type=int,
@@ -295,7 +333,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ValueError as err:
         parser.error(str(err))
 
-    builder = build_main_suite if args.suite == "main" else build_sweep_suite
+    builders = {
+        "main": build_main_suite,
+        "sweep": build_sweep_suite,
+        "swarmlab": build_swarmlab_suite,
+    }
+    builder = builders[args.suite]
     scenarios = builder(args)
     egos = None if args.all_egos else args.egos
     budget = args.path_budget or None
