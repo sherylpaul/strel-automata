@@ -20,7 +20,7 @@ BUDGET=${BUDGET:-200000}
 TIMEOUT=${TIMEOUT:-300}
 STEPS=${STEPS:-} # truncate bench.run traces for a fast pass; long-horizon
 # MoonLight shards may still become unmonitorable
-JOBS=${JOBS:-1}
+JOBS=${JOBS:-$(($(nproc) / 2))}
 OUT=${OUT:-results/paper}
 LOG="$OUT/REPORT.txt"
 RAW="$OUT/raw"
