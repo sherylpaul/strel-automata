@@ -11,10 +11,12 @@ Repository Layout
 
 The benchmark entry points live under ``bench/``:
 
-* ``bench.run`` measures monitor latency, state growth, path enumeration, and
-  refusals.
-* ``bench.compare`` summarizes agreement between automaton and MoonLight runs
-  recorded in ``runs.csv``.
+* ``bench.run`` executes one benchmark shard and writes ``runs.csv``,
+  ``summary.json``, and optionally ``steps.csv``.
+* ``bench.merge`` merges a family from one or more raw shard directories into a
+  single output directory.
+* ``bench.compare`` summarizes agreement between automaton and MoonLight on a
+  merged comparison-family ``runs.csv``.
 * ``bench.generate`` regenerates the synthetic ``2D`` and ``3D`` datasets.
 * ``bench.dataset_stats`` summarizes the committed datasets in
   ``trajectory_data/STATISTICS.rst``.
@@ -26,6 +28,13 @@ The checked-in datasets are under ``trajectory_data/``:
 * ``2D/``: 100 synthetic runs, each with 100 agents and 501 timesteps.
 * ``3D/``: 100 synthetic runs, each with 30 agents and 501 timesteps.
 * ``swarmlab/``: 5 converted map-based runs with 601 to 801 timesteps.
+
+The maintained paper scripts are:
+
+* ``run_paper_experiments.sh``: populate ``results/paper/raw/``, merge into
+  ``results/paper/{compare,complexity}/``, and rebuild ``REPORT.txt``.
+* ``run_paper_postprocess.sh``: rebuild the merged family outputs and report
+  from an existing ``results/paper/raw/`` tree.
 
 
 Synthetic Datasets
@@ -58,6 +67,35 @@ Stored graphs          derived at load time       derived at load time
 In ``2D``, the sensing graph is directed and depends on both distance and field
 of view. In ``3D``, sensing is within-group only, while communication is
 cross-group.
+
+
+Experiment Structure
+--------------------
+
+The maintained experiment layout is split into two grids.
+
+The comparison grid is explicit over:
+
+* suite ``in {2D, 3D, swarmlab}``;
+* algebra ``in {boolean, lattice}``;
+* tool ``in {automaton, moonlight}``;
+* specification.
+
+Those families are merged under ``results/paper/compare/<suite>/<algebra>/<spec>/``.
+Each family is built from raw shard outputs under
+``results/paper/raw/compare/.../<tool>/``.
+
+The complexity grid is automaton-only and split into named families:
+
+* ``horizon``: temporal horizon sweep for ``establish_comms``;
+* ``hop-location``: hop bound and location-count sweep for
+  ``reachable_from_goal`` variants;
+* ``density``: regenerated ``2D`` traces across sensing radii;
+* ``per-step``: dedicated runs with ``--emit-steps``.
+
+Those families are merged under ``results/paper/complexity/``. The removed
+labels ``main`` and ``sweep`` are not part of the current structure, and
+``both`` is not an analysis axis.
 
 
 Current Dataset Characteristics
@@ -132,6 +170,12 @@ Under the lattice algebra:
 MoonLight requires finite inputs, so marker predicates are clamped to a large
 sentinel before comparison.
 
+Agreement reports therefore need to be read in two layers:
+
+* exact equality for Boolean verdicts;
+* tolerance-based equality for lattice robustness, with sign agreement as a
+  separate diagnostic when exact equality fails systematically.
+
 
 Reproducing The Datasets
 ------------------------
@@ -162,14 +206,49 @@ benchmarks, since the converted SwarmLab archives are already checked in.
 Reproducing The Benchmark Harness
 ---------------------------------
 
-The standard entry points are:
+Single-shard runs use ``bench.run`` directly:
 
 .. code-block:: shell
 
-   python -m bench.run --out results/
-   python -m bench.run --suite sweep --out results/
-   python -m bench.run --backend both --out results/
-   python -m bench.compare --out results/
+   python -m bench.run --suite 2D --out results/shard
+   python -m bench.run --suite 3D --specs mutual_reach --out results/shard
+   python -m bench.run --suite swarmlab --runs 1-5 --all-egos --out results/shard
+   python -m bench.run --suite horizon --runs 1 --egos 5 --out results/shard
+   python -m bench.run --suite hop-location --runs 1 --egos 5 --out results/shard
+
+The current ``bench.run`` suites are:
+
+* ``2D``;
+* ``3D``;
+* ``swarmlab``;
+* ``horizon``;
+* ``hop-location``.
+
+Useful filters are:
+
+* ``--specs``: comma-separated specification names within the selected suite;
+* ``--scenarios``: comma-separated scenario names within the selected suite;
+* ``--runs`` or ``--run``: run selection;
+* ``--algebra {boolean,lattice}``;
+* ``--backend {automaton,moonlight,both}``;
+* ``--emit-steps`` for per-timestep rows.
+
+The paper runner shards the tool axis explicitly. In the paper layout, use
+separate ``automaton`` and ``moonlight`` raw output directories and merge them
+later. ``--backend both`` remains a convenience mode for ad hoc local runs, but
+it is not the reporting axis in ``results/paper/``.
+
+Family merging and comparison are separate steps:
+
+.. code-block:: shell
+
+   python -m bench.merge --out results/family --label "compare / 2D / boolean / mutual_reach" \
+       --inputs results/raw/compare/2D/boolean/mutual_reach/automaton \
+       results/raw/compare/2D/boolean/mutual_reach/moonlight
+   python -m bench.compare --out results/family
+
+The second command is meaningful only for merged comparison families that
+contain both backends.
 
 For the broader experiment sweep used by the repository maintainers, run:
 
@@ -177,8 +256,12 @@ For the broader experiment sweep used by the repository maintainers, run:
 
    OUT=results/full ./run_paper_experiments.sh
 
-This is the checked-in batch runner for the full benchmark matrix. Setting
-``OUT`` keeps the generated outputs in a repository-neutral location.
+To rebuild only the merged family outputs and ``REPORT.txt`` from existing raw
+data:
+
+.. code-block:: shell
+
+   OUT=results/full ./run_paper_postprocess.sh
 
 
 Known Caveats
@@ -194,3 +277,7 @@ Known Caveats
 * Refusals under a path budget are meaningful results, not crashes: they mark
   the point where path enumeration stops being viable for that scenario and
   specification.
+* MoonLight per-ego timings are not independent measurements when ``batched`` is
+  true. They are one offline call divided across the egos.
+* The ``per-step`` family is the only maintained place where ``steps.csv`` is
+  part of the paper pipeline. Other families focus on per-run summaries.

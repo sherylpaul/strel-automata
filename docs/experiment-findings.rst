@@ -1,120 +1,264 @@
 Experiment Findings
 ===================
 
-This page summarizes what the checked-in experiment harness is designed to show
-and how to reproduce those measurements locally. The generated CSV and JSON
-outputs are not checked in, so the results below are stated as stable trends
-rather than as archival tables.
+This page summarizes the current data under ``results/paper/``. Unless noted
+otherwise, every number below is a median over the merged ``runs.csv`` for the
+named family.
+
+The recorded run used:
+
+* synthetic comparison runs: ``2D`` and ``3D``, runs ``1-100``, ``5`` egos per
+  scenario, ``501`` steps, path budget ``200000``;
+* SwarmLab comparison runs: maps ``1-5``, all drone egos;
+* complexity runs: the named families under ``results/paper/complexity``;
+* Python ``3.12.13``, numpy ``2.5.2``, commit ``aed8870``, on a 56-core Linux
+  host with ``JOBS=28`` and BLAS pinned to one thread.
 
 
 What The Experiments Cover
 --------------------------
 
-The repository contains three benchmark families:
+The paper runner now has two explicit grids.
 
-* the main synthetic suite over the ``2D`` and ``3D`` datasets;
-* a SwarmLab suite over the five converted maps in
-  ``trajectory_data/swarmlab``;
-* a sweep suite that varies temporal horizon, hop bound, and effective location
-  count.
+The comparison grid is over:
 
-Across those suites, the harness measures:
+* suite ``in {2D, 3D, swarmlab}``;
+* algebra ``in {boolean, lattice}``;
+* tool ``in {automaton, moonlight}``;
+* specification.
 
-* end-to-end monitor cost per step and per trace;
-* lazy automaton state growth against the static bound;
-* path enumeration volume for spatial operators;
-* agreement with the MoonLight baseline where that comparison is enabled;
-* path-budget refusals for cases where exhaustive enumeration becomes too
-  expensive.
+Those merged outputs live under ``results/paper/compare/``. The raw shard
+outputs used to build them live under ``results/paper/raw/compare/``.
 
+The complexity grid is automaton-only and split into named families:
 
-Observed Trends
----------------
+* ``horizon``;
+* ``hop-location``;
+* ``density``;
+* ``per-step``.
 
-The maintained experiments support the following conclusions.
+Those merged outputs live under ``results/paper/complexity/``. The old
+``main`` and ``sweep`` labels are gone, and ``both`` is not a reporting axis.
+
 
 Correctness
 -----------
 
-This repository reports backend agreement rather than an internal oracle.
-MoonLight is the external baseline, and ``bench.compare`` summarizes agreement
-between the recorded automaton and MoonLight runs.
+There is no internal oracle. MoonLight is the only reference, and
+``bench.compare`` pairs the two backends by ``(scenario, spec, ego)``. Boolean
+runs are compared on the verdict. Lattice runs are compared on robustness with
+absolute tolerance ``1e-6``. Refused automaton runs are excluded because they
+report a bound rather than a value.
 
-The benchmark-specific semantics differences matter when interpreting a mismatch.
-See ``specifications.rst`` for the canonical notes on which specification
-families are low-risk or high-risk relative to the original paper semantics and
-to MoonLight's implementation.
+Boolean agreement on the synthetic suite is 4823/5000 ego comparisons
+(96.46%), with 117 of the 1000 ``(scenario, spec)`` pairs disagreeing
+somewhere:
 
-The disagreements that do appear against MoonLight are concentrated in formulas
-that combine spatial routing with positive lower bounds or long temporal
-structure.
+===========================  ==============  ========================
+Specification                Ego agreement   Pairs with a mismatch
+===========================  ==============  ========================
+``phi2_reach_avoid``         1000/1000       0/200
+``escape_cluster``           1000/1000       0/200
+``surround``                 1000/1000       0/200
+``reachable_from_goal``      975/1000        24/200
+``mutual_reach``             848/1000        93/200
+===========================  ==============  ========================
+
+``phi1_establish_communication`` agrees on 999/1000: exact on ``2D`` and
+499/500 on ``3D``. On SwarmLab, Boolean agreement is 78/86. The
+``phi2_reach_avoid`` runs agree exactly, and every mismatch is
+``phi1_establish_communication`` on maps 3 and 5.
+
+The mismatches therefore sit exactly where ``specifications.rst`` predicts
+them: the ``somewhere[1,...]`` family, whose derived behavior is
+cycle-sensitive. The families that avoid a positive lower bound on ``reach``
+agree exactly.
+
+Lattice agreement within tolerance is 0/4284 on the synthetic suites and 0/86
+on SwarmLab. That is the real result, and the old text claiming otherwise was
+wrong. The useful signal is the sign:
+
+* ``escape_cluster``: 1000/1000 sign agreement;
+* ``surround``: 285/285 sign agreement on the comparable rows;
+* ``phi2_reach_avoid``: 992/1000 sign agreement;
+* ``reachable_from_goal``: 972/1000 sign agreement;
+* ``mutual_reach``: 898/1000 sign agreement;
+* SwarmLab: 78/86 sign agreement for ``phi1_establish_communication`` and
+  43/43 for ``phi2_reach_avoid``.
+
+Most quantitative mismatches are a fixed offset rather than a path-aggregation
+difference. In particular, the absolute difference is exactly ``0.5`` on
+981/1000 ``phi2_reach_avoid`` comparisons, 270/1000
+``reachable_from_goal`` comparisons, 397/1000 ``mutual_reach`` comparisons,
+and 282/285 comparable ``surround`` rows.
+
+``surround`` is compared on only 285 of 1000 egos under the lattice algebra;
+the other 715 exceeded the path budget and are excluded.
+
+
+Cost Against MoonLight
+----------------------
+
+Median seconds per step, Boolean algebra:
+
+================================  ===========  ===========  ========
+Suite / specification             Automaton    MoonLight    Ratio
+================================  ===========  ===========  ========
+``2D / surround``                 1.51e-06     4.74e-04     314x
+``2D / reachable_from_goal``      2.63e-06     4.17e-03     1587x
+``2D / phi2_reach_avoid``         1.72e-06     5.15e-04     299x
+``2D / escape_cluster``           3.89e-06     1.34e-04     34x
+``2D / mutual_reach``             2.49e-05     3.48e-02     1398x
+``2D / phi1_establish_...``       8.40e-03     7.82e-03     0.93x
+``3D / surround``                 1.14e-06     8.58e-05     75x
+``3D / reachable_from_goal``      1.53e-06     1.65e-04     108x
+``3D / phi2_reach_avoid``         2.01e-06     1.32e-04     66x
+``3D / escape_cluster``           1.62e-06     5.03e-05     31x
+``3D / mutual_reach``             2.70e-06     1.46e-03     538x
+``3D / phi1_establish_...``       7.56e-03     4.00e-04     0.05x
+================================  ===========  ===========  ========
+
+The split is sharp and consistent:
+
+* on the five cheaper synthetic specifications, the automaton is tens to more
+  than a thousand times faster than MoonLight;
+* on ``phi1_establish_communication``, the automaton is slightly slower on
+  ``2D`` and much slower on ``3D``;
+* on SwarmLab, the automaton wins on ``phi2_reach_avoid`` and loses heavily on
+  ``phi1_establish_communication``.
+
+SwarmLab medians:
+
+================================  ===========  ===========  ========
+Suite / specification             Automaton    MoonLight    Ratio
+================================  ===========  ===========  ========
+``swarmlab / phi2_reach_avoid``   7.53e-07     2.64e-05     35x
+``swarmlab / phi1_establish_...`` 2.05e-03     5.39e-05     0.03x
+================================  ===========  ===========  ========
+
+Two caveats apply to the MoonLight column. First, MoonLight evaluates the whole
+trace offline; its per-step figure is that total divided by the step count, so
+it is amortized throughput, not online latency, and it cannot produce a verdict
+prefix at all. Second, MoonLight evaluates all egos in a single call whenever
+the formula is not ego-dependent, and the harness divides that call across the
+egos. Only ``mutual_reach`` is genuinely per-ego.
 
 
 Boolean Versus Lattice Cost
 ---------------------------
 
-The benchmark is set up to expose a genuine algorithmic difference between the
-two algebras.
+The algebra decides whether spatial search short-circuits. Median automaton
+cost on ``2D``:
 
-* Under the Boolean algebra, ``Escape`` often settles on the first witness path
-  after pruning, so some specifications behave close to graph reachability.
-* Under the lattice algebra, robustness aggregation rarely short-circuits, so
-  the same specification can enumerate many more paths.
-* ``surround`` is the clearest stress case and is the configuration most likely
-  to hit a path budget in quantitative runs.
+================================  ===========  =======  ===========  ======  =======
+Specification                     Bool s/step  Paths    Latt s/step  Paths   Refused
+================================  ===========  =======  ===========  ======  =======
+``escape_cluster``                3.89e-06     4        4.50e-06     4       0/500
+``surround``                      1.51e-06     1        1.42e-03     41455   416/500
+``phi2_reach_avoid``              1.72e-06     9        2.08e-05     14      0/500
+``reachable_from_goal``           2.63e-06     14.5     1.09e-05     145     0/500
+``mutual_reach``                  2.49e-05     328.5    6.10e-05     1039    0/500
+``phi1_establish_communication``  8.40e-03     801      8.41e-03     801     0/500
+================================  ===========  =======  ===========  ======  =======
 
-This is why the benchmark records both latency and raw path counts. On these
-workloads, state growth alone does not explain the expensive cases.
+Under the Boolean algebra ``surround`` settles on a single witness path. Under
+the lattice algebra it does not short-circuit at all. On ``2D``, 416/500 egos
+refuse and the comparable rows already have median cost ``1.42e-03`` s/step and
+``41455`` paths. On ``3D``, 299/500 egos refuse and the comparable rows reach
+``1.01e-02`` s/step and ``409672`` paths.
+
+``phi1_establish_communication`` costs the same in both algebras: its cost is
+temporal unrolling, not spatial enumeration. ``escape_cluster`` is likewise
+unchanged, because its result saturates.
 
 
 State Growth
 ------------
 
-The automaton is constructed lazily, and the declared state count stays well
-below the static bound in ordinary runs. The sweep suite shows that bounded
-temporal operators are the most direct driver of state growth: increasing the
-time horizon increases the number of unrolled temporal states even when the
-spatial workload stays similar.
+The lazily declared state count is fixed per specification and independent of
+the location count, while the static bound scales with it:
 
-The practical reading is:
+* ``escape_cluster``, ``surround``: 1 state, bound 1000 to 2600 at 100
+  locations;
+* ``phi2_reach_avoid``: 3 states, bound 1800;
+* ``reachable_from_goal``, ``mutual_reach``: 12 states, bound 4200 to 5200;
+* ``phi1_establish_communication``: 102 states, bound 41000.
 
-* sparse graph structure tends to cap spatial work for many specifications;
-* long bounded temporal horizons still grow the automaton in a predictable way;
-* runtime can rise sharply even when the path count is flat, because the monitor
-  is traversing a larger time-unrolled structure.
+The ``horizon`` family isolates the temporal effect. Varying the bounded
+horizon of ``establish_comms`` on ``2D_run1``:
+
+========  ======  =====  =========
+Horizon   States  Paths  s/step
+========  ======  =====  =========
+1         3       46     6.93e-06
+5         7       178    4.19e-05
+10        12      814    3.32e-04
+25        27      814    9.96e-04
+50        52      814    3.08e-03
+100       102     814    1.00e-02
+========  ======  =====  =========
+
+Beyond horizon 10 the path count is flat for a fixed ego and run, but the cost
+keeps growing with the unrolled temporal state. That is the cleanest current
+example where runtime is not explained by path count.
+
+The ``hop-location`` family holds the specification shape fixed and varies hop
+bound together with location count on the restricted ``2D`` traces. The state
+count stays at 12 throughout. Under the Boolean algebra, median step time stays
+between ``1.43e-06`` and ``3.50e-06`` across ``L in {10,25,50,100}`` and
+``hops in {2,...,6}``. Under the lattice algebra, the same family grows from
+``6`` to ``807`` median paths and from ``3.16e-06`` to ``4.47e-05`` s/step at
+``2D_L100`` as the hop bound rises from 2 to 6.
 
 
-MoonLight Comparison
---------------------
+Graph Density
+-------------
 
-The repository can compare against MoonLight through ``--backend both`` and
-``bench.compare``. The expected pattern is mixed rather than absolute:
+The density sweep regenerates the 2D dataset at sensing radii 5 through 30.
+The current merged outputs are scenario-indexed rather than radius-indexed, but
+the trend is still clear from the raw shards and the merged medians.
 
-* the automaton is substantially faster on several spatially heavy
-  specifications;
-* MoonLight can be competitive or faster on some temporally dominated cases;
-* per-ego MoonLight timings need care because some evaluations are batched and a
-  single call is divided across several egos.
+Under the Boolean algebra, every specification remains cheap across the radius
+range. ``surround`` stays around ``1e-06`` s/step, ``phi2_reach_avoid`` around
+``1e-06`` to ``3e-06``, and ``mutual_reach`` stays in the low ``1e-05`` range.
 
-The point of the comparison is therefore not "one backend always wins", but to
-identify which specifications favor online incremental monitoring and which are
-better served by a batched offline evaluator.
+Under the lattice algebra, density is where the path explosion shows up:
+
+* ``mutual_reach`` rises from hundreds of median paths and about
+  ``2e-05``-``4e-05`` s/step on the sampled runs;
+* ``surround`` already refuses 71/150 rows in the merged family and the
+  comparable rows have medians around ``1.5e3`` to ``3.0e3`` paths and
+  ``2.7e-04`` to ``3.0e-04`` s/step on the sampled runs.
+
+This family is the clearest current demonstration that quantitative monitoring
+fails because of spatial path growth, not because of automaton size.
 
 
 SwarmLab
 --------
 
-The SwarmLab suite is small but structurally different from the synthetic data:
+The five maps have 6 to 21 locations and 601 to 801 steps. Their topology
+changes tens of times over a whole flight rather than at every step. Median
+automaton step times by map:
 
-* only five maps are present, but their sizes vary from 6 to 21 locations;
-* the topology changes slowly relative to the synthetic suites;
-* ``phi1_establish_communication`` is much more expensive than
-  ``phi2_reach_avoid`` on the same traces because the former carries substantial
-  temporal structure.
+=====  =========  =========  =========  =========
+Map    Locations  Steps      phi2       phi1
+=====  =========  =========  =========  =========
+1      15         601        1.71e-06   2.10e-03
+2      17         601        1.33e-06   2.43e-03
+3      21         801        7.58e-07   7.75e-03
+4      6          601        8.09e-07   1.72e-03
+5      10         751        7.66e-07   1.53e-03
+=====  =========  =========  =========  =========
 
-The checked-in SwarmLab data should be treated as the canonical repository
-artifact. Reproducing the conversion from simulator output is supported, but not
-required in order to rerun the benchmark suite.
+``phi1_establish_communication`` costs three to four orders of magnitude more
+than ``phi2_reach_avoid`` on the same traces, again from temporal structure.
+Map 3 is the outlier because it is the only dense map (mean out-degree 6.95
+against 0.28 to 0.92 elsewhere). The merged ``per-step`` family also shows that
+Map 3 is the only SwarmLab case with a nonzero median path count for
+``phi1_establish_communication``: ``1433`` against ``0`` on the others.
+Boolean and lattice medians are nearly identical on these traces, so the
+quantitative semantics cost almost nothing extra at this scale.
 
 
 How To Reproduce
@@ -127,82 +271,61 @@ Set up the environment:
    uv sync
    uv sync --group jdk
 
-Run the default automaton benchmark:
-
-.. code-block:: shell
-
-   python -m bench.run --out results/
-
-Run the sweep suite:
-
-.. code-block:: shell
-
-   python -m bench.run --suite sweep --out results/sweep
-
-Run the MoonLight comparison:
-
-.. code-block:: shell
-
-   python -m bench.run --backend both --out results/moonlight
-   python -m bench.compare --out results/moonlight
-
-Run quantitative monitoring:
-
-.. code-block:: shell
-
-   python -m bench.run --algebra lattice --path-budget 200000 --out results/lattice
-   python -m bench.compare --algebra lattice --out results/lattice
-
-Run the SwarmLab suite:
-
-.. code-block:: shell
-
-   python -m bench.run --suite swarmlab --runs 1-5 --all-egos --out results/swarmlab
-
-Run the full batch script:
+Regenerate everything on this page:
 
 .. code-block:: shell
 
    ./run_paper_experiments.sh
 
-That script is the maintained way to generate the full matrix of automaton,
-MoonLight, lattice, sweep, density, and SwarmLab runs in one pass.
+That script writes raw shard outputs under ``results/paper/raw/``, merged
+family outputs under ``results/paper/{compare,complexity}/``, family manifests
+under ``results/paper/.families/``, and a stitched report in
+``results/paper/REPORT.txt``. ``JOBS``, ``RUNS``, ``EGOS``, ``BUDGET``, and
+``STEPS`` are environment overrides.
+
+To rebuild only the merged family outputs and report from existing raw data:
+
+.. code-block:: shell
+
+   ./run_paper_postprocess.sh
+
+Individual stages, matching the recorded configuration:
+
+.. code-block:: shell
+
+   python -m bench.run --suite 2D --runs 1-100 --egos 5 \
+       --specs mutual_reach --backend automaton --path-budget 200000 \
+       --out results/paper/raw/compare/2D/boolean/mutual_reach/automaton
+   python -m bench.run --suite 2D --runs 1-100 --egos 5 \
+       --specs mutual_reach --backend moonlight --moonlight-timeout 300 \
+       --path-budget 200000 \
+       --out results/paper/raw/compare/2D/boolean/mutual_reach/moonlight
+   python -m bench.run --suite swarmlab --runs 1-5 --all-egos \
+       --specs phi1_establish_communication --backend automaton \
+       --path-budget 200000 \
+       --out results/paper/raw/compare/swarmlab/boolean/phi1_establish_communication/automaton
+   python -m bench.run --suite horizon --runs 1 --egos 5 \
+       --path-budget 200000 \
+       --out results/paper/raw/complexity/horizon/boolean
+
+The paper pipeline then merges those shard outputs with ``bench.merge`` and
+runs ``bench.compare`` on the merged comparison families.
 
 
 Reading The Outputs
 -------------------
 
-``bench.run`` writes:
-
-* ``runs.csv``: one row per scenario, specification, ego, and backend;
-* ``summary.json``: the same run records plus environment metadata;
-* ``steps.csv`` when ``--emit-steps`` is enabled.
-
-The columns to look at first are:
+``bench.run`` writes ``runs.csv`` (one row per scenario, specification, ego,
+and backend), ``summary.json`` (the same rows plus metadata), and ``steps.csv``
+when ``--emit-steps`` is enabled. The columns to read first:
 
 * ``mean_nanos`` and ``total_nanos`` for runtime;
 * ``states_declared`` and ``state_bound`` for automaton size;
 * ``paths``, ``reach_calls``, and ``escape_calls`` for spatial work;
 * ``outcome`` and ``path_budget`` for refusals;
+* ``robustness`` for lattice runs, ``verdict`` for Boolean ones;
 * ``backend`` and ``batched`` when comparing to MoonLight.
 
-``bench.compare`` prints backend agreement summaries. Read those results
-alongside ``specifications.rst`` when the compared backends do not share the
-same semantics exactly.
-
-
-Practical Reproduction Settings
--------------------------------
-
-The following settings match the broad experiment configuration used by the
-batch runner:
-
-.. code-block:: shell
-
-   python -m bench.run --runs 1-100 --egos 5 --path-budget 200000 --out results/main
-   python -m bench.run --runs 1-100 --egos 5 --backend both --out results/moonlight
-   python -m bench.run --runs 1-100 --egos 5 --algebra lattice --path-budget 200000 --out results/lattice
-
-Use ``--emit-steps`` when you want per-timestep latency and diagram-growth data.
-Use ``--all-egos`` for the five SwarmLab maps, since those suites are small
-enough that monitoring every drone ego is practical.
+The merged family directories are the canonical outputs for analysis. Use the
+raw shard directories only to inspect one tool, one suite, one algebra, and one
+specification in isolation.
