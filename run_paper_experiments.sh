@@ -26,9 +26,13 @@ LOG="$OUT/REPORT.txt"
 RAW="$OUT/raw"
 FAMILY_ROOT="$OUT/.families"
 TASKS="$OUT/.tasks"
+PROGRESS_ROOT="$OUT/.progress"
+RUNNING_DIR="$PROGRESS_ROOT/running"
+DONE_DIR="$PROGRESS_ROOT/done"
 
-mkdir -p "$OUT" "$RAW" "$FAMILY_ROOT"
+mkdir -p "$OUT" "$RAW" "$FAMILY_ROOT" "$RUNNING_DIR" "$DONE_DIR"
 : >"$TASKS"
+rm -f "$RUNNING_DIR"/* "$DONE_DIR"/* 2>/dev/null || true
 
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 \
   NUMEXPR_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
@@ -56,6 +60,8 @@ CAP=()
 [ "$STEPS" != "" ] && CAP=(--max-steps "$STEPS")
 REPORT_NAMES=()
 REPORT_DIRS=()
+TASK_SEQ=0
+PROGRESS_PID=
 
 COMPARE_SPECS=(
   phi1_establish_communication
@@ -83,9 +89,13 @@ run_cmd() {
 queue_shard() {
   local name=$1 dir=$2
   shift 2
+  local id
+  TASK_SEQ=$((TASK_SEQ + 1))
+  id=$(printf '%04d' "$TASK_SEQ")
   mkdir -p "$OUT/$dir"
   printf 'cmd: %s\n\n' "$*" >"$OUT/$dir/stage.log"
-  printf '{ %s ; } >>%s 2>&1\n' "$*" "$OUT/$dir/stage.log" >>"$TASKS"
+  printf 'touch %q && { %s ; } >>%q 2>&1 ; status=$?; rm -f %q; touch %q; exit "$status"\n' \
+    "$RUNNING_DIR/$id" "$*" "$OUT/$dir/stage.log" "$RUNNING_DIR/$id" "$DONE_DIR/$id" >>"$TASKS"
 }
 
 register_family() {
@@ -101,6 +111,58 @@ add_report() {
   REPORT_NAMES+=("$1")
   REPORT_DIRS+=("$2")
 }
+
+count_markers() {
+  local dir=$1
+  find "$dir" -maxdepth 1 -type f | wc -l
+}
+
+print_progress() {
+  local phase=$1 total=$2
+  local running done remaining
+  running=$(count_markers "$RUNNING_DIR")
+  done=$(count_markers "$DONE_DIR")
+  remaining=$((total - done - running))
+  if [ "$remaining" -lt 0 ]; then
+    remaining=0
+  fi
+  printf '[%s] running=%s done=%s remaining=%s total=%s\n' \
+    "$phase" "$running" "$done" "$remaining" "$total"
+}
+
+start_progress_reporter() {
+  local phase=$1 total=$2
+  (
+    local last=
+    while true; do
+      local running done remaining line
+      running=$(count_markers "$RUNNING_DIR")
+      done=$(count_markers "$DONE_DIR")
+      remaining=$((total - done - running))
+      if [ "$remaining" -lt 0 ]; then
+        remaining=0
+      fi
+      line="[$phase] running=$running done=$done remaining=$remaining total=$total"
+      if [ "$line" != "$last" ]; then
+        printf '%s\n' "$line"
+        last=$line
+      fi
+      [ "$done" -ge "$total" ] && break
+      sleep 2
+    done
+  ) &
+  PROGRESS_PID=$!
+}
+
+stop_progress_reporter() {
+  if [ "${PROGRESS_PID:-}" != "" ]; then
+    kill "$PROGRESS_PID" 2>/dev/null || true
+    wait "$PROGRESS_PID" 2>/dev/null || true
+    PROGRESS_PID=
+  fi
+}
+
+trap 'stop_progress_reporter' EXIT
 
 # -------------------------------------------------------------- comparison
 for suite in 2D 3D; do
@@ -212,10 +274,17 @@ add_report "dataset statistics" "meta/dataset"
 add_report "environment" "meta/env"
 
 # ---------------------------------------------------------------- run shards
-echo ">>> $(wc -l <"$TASKS") shard pipelines, $JOBS at a time"
+TOTAL_SHARDS=$TASK_SEQ
+echo ">>> $TOTAL_SHARDS shard pipelines, $JOBS at a time"
+print_progress "shards" "$TOTAL_SHARDS"
+start_progress_reporter "shards" "$TOTAL_SHARDS"
 xargs -r -d '\n' -P "$JOBS" -n1 bash -c 'eval "$0"' <"$TASKS"
+stop_progress_reporter
+print_progress "shards" "$TOTAL_SHARDS"
 
 # -------------------------------------------------------------- merge families
+TOTAL_FAMILIES=$(find "$FAMILY_ROOT" -name '*.inputs' | wc -l)
+MERGED=0
 while IFS= read -r path; do
   rel=${path#"$FAMILY_ROOT/"}
   rel=${rel%.inputs}
@@ -224,6 +293,8 @@ while IFS= read -r path; do
   mapfile -t inputs <"$path"
   label=$(<"$FAMILY_ROOT/$rel.label")
   compare_flag=$(<"$FAMILY_ROOT/$rel.compare")
+  printf '[merge] running=1 done=%s remaining=%s total=%s :: %s\n' \
+    "$MERGED" "$((TOTAL_FAMILIES - MERGED))" "$TOTAL_FAMILIES" "$label"
   printf 'merge: %s\n\n' "$label" >"$family_dir/stage.log"
   "${PY[@]}" -m bench.merge --out "$family_dir" --label "$label" --inputs "${inputs[@]}" \
     >>"$family_dir/stage.log" 2>&1
@@ -231,6 +302,9 @@ while IFS= read -r path; do
     "${PY[@]}" -m bench.compare --out "$family_dir" >>"$family_dir/stage.log" 2>&1
   fi
   add_report "$label" "$rel"
+  MERGED=$((MERGED + 1))
+  printf '[merge] running=0 done=%s remaining=%s total=%s\n' \
+    "$MERGED" "$((TOTAL_FAMILIES - MERGED))" "$TOTAL_FAMILIES"
 done < <(find "$FAMILY_ROOT" -name '*.inputs' | sort)
 
 # -------------------------------------------------------------------- report

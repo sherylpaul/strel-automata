@@ -50,7 +50,14 @@ REPORT_DIRS=(
   "meta/env"
 )
 
+TOTAL_FAMILIES=$(find "$FAMILY_ROOT" -name '*.inputs' | wc -l)
+if [ "$TOTAL_FAMILIES" -eq 0 ]; then
+  echo "error: no family manifests found under $FAMILY_ROOT" >&2
+  exit 1
+fi
+
 found=0
+MERGED=0
 while IFS= read -r path; do
   found=1
   rel=${path#"$FAMILY_ROOT/"}
@@ -60,6 +67,8 @@ while IFS= read -r path; do
   mapfile -t inputs <"$path"
   label=$(<"$FAMILY_ROOT/$rel.label")
   compare_flag=$(<"$FAMILY_ROOT/$rel.compare")
+  printf '[merge] running=1 done=%s remaining=%s total=%s :: %s\n' \
+    "$MERGED" "$((TOTAL_FAMILIES - MERGED))" "$TOTAL_FAMILIES" "$label"
   printf 'merge: %s\n\n' "$label" >"$family_dir/stage.log"
   "${PY[@]}" -m bench.merge --out "$family_dir" --label "$label" --inputs "${inputs[@]}" \
     >>"$family_dir/stage.log" 2>&1
@@ -68,6 +77,9 @@ while IFS= read -r path; do
   fi
   REPORT_NAMES+=("$label")
   REPORT_DIRS+=("$rel")
+  MERGED=$((MERGED + 1))
+  printf '[merge] running=0 done=%s remaining=%s total=%s\n' \
+    "$MERGED" "$((TOTAL_FAMILIES - MERGED))" "$TOTAL_FAMILIES"
 done < <(find "$FAMILY_ROOT" -name '*.inputs' | sort)
 
 if [ "$found" -eq 0 ]; then
