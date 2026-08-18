@@ -48,9 +48,11 @@ and a `label_fn` returning margins to get robustness instead.
 ## Experiments
 
 ```shell
-python -m bench.run --out results/                   # per-step latency, |Q|, paths
-python -m bench.run --suite sweep --out results/     # horizon, hop bound, |L|
-python -m bench.run --backend both --out results/    # add the MoonLight baseline
+python -m bench.run --suite 2D --out results/        # 2D synthetic suite
+python -m bench.run --suite 3D --out results/        # 3D synthetic suite
+python -m bench.run --suite horizon --out results/   # temporal-horizon complexity
+python -m bench.run --suite hop-location --out results/  # hop and |L| complexity
+python -m bench.run --suite 2D --backend both --out results/    # add MoonLight
 python -m bench.compare --out results/               # backend agreement summary
 ```
 

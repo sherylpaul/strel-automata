@@ -1,12 +1,14 @@
 # Benchmarks
 
 ```shell
-python -m bench.run --out results/                  # every spec, both datasets
-python -m bench.run --backend both --out results/   # add the MoonLight baseline
+python -m bench.run --suite 2D --out results/       # every spec, 2D synthetic
+python -m bench.run --suite 3D --out results/       # every spec, 3D synthetic
+python -m bench.run --suite 2D --backend both --out results/   # add MoonLight
 python -m bench.compare --out results/              # backend agreement
-python -m bench.run --suite sweep --out results/    # one parameter at a time
+python -m bench.run --suite horizon --out results/  # temporal complexity
+python -m bench.run --suite hop-location --out results/   # spatial complexity
 python -m bench.run --all-egos --emit-steps         # every ego, per-step rows
-python -m bench.run --runs 1-100 --out results/     # every run, for error bars
+python -m bench.run --suite 2D --runs 1-100 --out results/  # every run, 2D
 python -m bench.run --path-budget 200000            # refuse a runaway expansion
 ```
 
@@ -72,8 +74,8 @@ and the run reports which.
 `Scenario.check_dynamic` raises `DegenerateTrace` when no timestep differs
 observably from the one before -- comparing directed edges *and* the locations
 satisfying each predicate, so a permanently empty graph with moving labels is
-still dynamic. `trajectory_scenario` calls it on construction, and
-`build_main_suite` skips a run that raises rather than aborting the suite.
+still dynamic. `trajectory_scenario` calls it on construction, and the suite
+builders skip a run that raises rather than aborting the suite.
 
 ## What goes in the paper
 
@@ -130,15 +132,16 @@ bounds or say why they are where they are.
 `bench/baselines/README.md` for the MoonLight setup and
 `docs/specifications.rst` for the semantics caveats behind the comparison.
 
-## Sweeps
+## Complexity Suites
 
-`--suite sweep` varies the bounded-interval horizon of `establish_communication`,
-the hop bound of `reachable_from_goal`,
+`--suite horizon` varies the bounded-interval horizon of
+`establish_communication`.
+`--suite hop-location` varies the hop bound of `reachable_from_goal`
 and `|L|` by restricting the 2D data to a prefix of its agents.
-Intervals are non-degenerate,
-so `horizon=0` and `hops=1` are rejected by the spec builders.
+Intervals are non-degenerate, so `horizon=0` and `hops=1`
+are rejected by the spec builders.
 
-The sweep holds the trace fixed and uses the first selected run only,
+These suites hold the trace fixed and use the first selected run only,
 since varying the run would confound the parameter being swept.
 `|L|` is capped at the agent count of the dataset;
 `bench/generate.py` takes `--agents` and `--sensing-threshold`

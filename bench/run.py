@@ -2,8 +2,8 @@
 
 Usage::
 
-    python -m bench.run --out results/
-    python -m bench.run --suite sweep --out results/
+    python -m bench.run --suite 2D --out results/
+    python -m bench.run --suite horizon --out results/
 """
 
 from __future__ import annotations
@@ -44,6 +44,11 @@ if TYPE_CHECKING:
 TRAJECTORY_ROOT = Path("trajectory_data")
 
 type SpecSet = list[tuple[str, STRELExpr[str]]]
+
+TRAJECTORY_SUITES: dict[str, tuple[Dimension, ...]] = {
+    "2D": ("2D",),
+    "3D": ("3D",),
+}
 
 
 def default_specs(steps: int) -> SpecSet:
@@ -93,6 +98,7 @@ def parse_runs(spec: str) -> list[int]:
 def _iter_specs(
     scenarios: Sequence[tuple[Scenario, SpecSet]],
     egos: int | None,
+    wanted_scenarios: Sequence[str] | None = None,
     wanted: Sequence[str] | None = None,
 ) -> Iterator[tuple[Scenario, str, STRELExpr[str], list[int]]]:
     """Each specification a scenario can label, with the egos to monitor it at.
@@ -101,6 +107,8 @@ def _iter_specs(
     ego's verdict in one call.
     """
     for scenario, specs in scenarios:
+        if wanted_scenarios is not None and scenario.name not in wanted_scenarios:
+            continue
         chosen = list(scenario.egos if egos is None else scenario.egos[:egos])
         for name, expr in specs:
             if wanted is not None and name not in wanted:
@@ -120,13 +128,14 @@ def _iter_specs(
             yield scenario, name, expr, chosen
 
 
-def build_main_suite(args: argparse.Namespace) -> list[tuple[Scenario, SpecSet]]:
-    """Every specification against both trajectory datasets, for every run.
+def build_trajectory_suite(
+    args: argparse.Namespace, dimensions: Sequence[Dimension]
+) -> list[tuple[Scenario, SpecSet]]:
+    """Every specification against the chosen trajectory datasets, for every run.
 
     Each run is its own scenario, named for its index, so the aggregate over runs is
     taken downstream rather than being baked into a record.
     """
-    dimensions: tuple[Dimension, ...] = ("2D", "3D")
     suite: list[tuple[Scenario, SpecSet]] = []
     for index in args.runs:
         for dimension in dimensions:
@@ -172,17 +181,12 @@ def build_swarmlab_suite(args: argparse.Namespace) -> list[tuple[Scenario, SpecS
             ("phi1_establish_communication", establish_communication()),
             ("phi2_reach_avoid", reach_avoid()),
         ]
-        if args.specs is not None:
-            specs = [item for item in specs if item[0] in args.specs]
         suite.append((scenario, specs))
     return suite
 
 
-def build_sweep_suite(args: argparse.Namespace) -> list[tuple[Scenario, SpecSet]]:
-    """Vary one parameter at a time, holding the trace fixed.
-
-    The bounded-interval horizon, the hop bound, and the number of locations, each
-    being the cost driver behind a different term of the size bound.
+def build_horizon_suite(args: argparse.Namespace) -> list[tuple[Scenario, SpecSet]]:
+    """Vary the bounded-interval horizon, holding the trace fixed.
 
     The trace is held fixed, so this uses the first selected run only; varying the
     run as well would confound the parameter being swept.
@@ -191,6 +195,23 @@ def build_sweep_suite(args: argparse.Namespace) -> list[tuple[Scenario, SpecSet]
         (f"establish_comms_horizon{h}", establish_communication(horizon=h))
         for h in (1, 5, 10, 25, 50, 100)
     ]
+
+    base = trajectory_scenario(
+        args.trajectory_root,
+        "2D",
+        args.runs[0],
+        max_steps=args.max_steps,
+        quantitative=args.algebra == "lattice",
+    )
+    return [(base, horizon_specs)]
+
+
+def build_hop_location_suite(args: argparse.Namespace) -> list[tuple[Scenario, SpecSet]]:
+    """Vary the hop bound and location count, holding the trace fixed.
+
+    The trace is held fixed, so this uses the first selected run only; varying the
+    run as well would confound the parameter being swept.
+    """
     hop_specs: SpecSet = [
         (f"reachable_from_goal_hops{k}", reachable_from_goal(k))
         for k in (2, 3, 4, 5, 6)
@@ -203,7 +224,7 @@ def build_sweep_suite(args: argparse.Namespace) -> list[tuple[Scenario, SpecSet]
         max_steps=args.max_steps,
         quantitative=args.algebra == "lattice",
     )
-    scenarios: list[tuple[Scenario, SpecSet]] = [(base, horizon_specs)]
+    scenarios: list[tuple[Scenario, SpecSet]] = []
 
     # |L| sweep: restrict the 2D data to a prefix of its agents, which varies the
     # location count without touching the dynamics.
@@ -369,7 +390,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=Path("results"))
     parser.add_argument(
-        "--suite", choices=("main", "sweep", "swarmlab"), default="main"
+        "--suite",
+        choices=("2D", "3D", "swarmlab", "horizon", "hop-location"),
+        default="2D",
     )
     parser.add_argument("--trajectory-root", type=Path, default=TRAJECTORY_ROOT)
     parser.add_argument(
@@ -378,6 +401,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="comma-separated specification names to run; default is all of them."
         " Splitting an expensive specification into its own invocation is how the"
         " suite is parallelised, since one process runs its specifications in turn.",
+    )
+    parser.add_argument(
+        "--scenarios",
+        default=None,
+        help="comma-separated scenario names to run; default is all scenarios in the suite.",
     )
     parser.add_argument(
         "--algebra",
@@ -423,21 +451,33 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ValueError as err:
         parser.error(str(err))
 
+    builders = {
+        "2D": lambda parsed: build_trajectory_suite(parsed, TRAJECTORY_SUITES["2D"]),
+        "3D": lambda parsed: build_trajectory_suite(parsed, TRAJECTORY_SUITES["3D"]),
+        "horizon": build_horizon_suite,
+        "hop-location": build_hop_location_suite,
+        "swarmlab": build_swarmlab_suite,
+    }
     if args.specs is not None:
         args.specs = [name.strip() for name in args.specs.split(",") if name.strip()]
-        known = {name for name, _ in default_specs(100)}
+    if args.scenarios is not None:
+        args.scenarios = [
+            name.strip() for name in args.scenarios.split(",") if name.strip()
+        ]
+    builder = builders[args.suite]
+    scenarios = builder(args)
+    if args.specs is not None:
+        known = {name for _, specs in scenarios for name, _ in specs}
         if unknown := set(args.specs) - known:
             parser.error(
                 f"unknown specification(s) {sorted(unknown)}; known: {sorted(known)}"
             )
-
-    builders = {
-        "main": build_main_suite,
-        "sweep": build_sweep_suite,
-        "swarmlab": build_swarmlab_suite,
-    }
-    builder = builders[args.suite]
-    scenarios = builder(args)
+    if args.scenarios is not None:
+        known_scenarios = {scenario.name for scenario, _ in scenarios}
+        if unknown := set(args.scenarios) - known_scenarios:
+            parser.error(
+                f"unknown scenario(s) {sorted(unknown)}; known: {sorted(known_scenarios)}"
+            )
     egos = None if args.all_egos else args.egos
     budget = args.path_budget or None
 
@@ -448,7 +488,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     # timing in this process is suspect. Stop measuring that scenario rather than
     # report numbers taken against a competing thread.
     poisoned: set[str] = set()
-    for scenario, name, expr, chosen in _iter_specs(scenarios, egos, args.specs):
+    for scenario, name, expr, chosen in _iter_specs(
+        scenarios, egos, args.scenarios, args.specs
+    ):
         if "automaton" in backends:
             aborted = 0
             for ego in chosen:
@@ -525,6 +567,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "runs": args.runs,
         "path_budget": args.path_budget,
         "moonlight_timeout": args.moonlight_timeout,
+        "scenarios": args.scenarios,
     }
     write_outputs(args.out, records, steps, meta)
     summarise(records)
