@@ -13,8 +13,8 @@ The benchmark entry points live under ``bench/``:
 
 * ``bench.run`` measures monitor latency, state growth, path enumeration, and
   refusals.
-* ``bench.compare`` cross-checks automaton results against MoonLight and against
-  an independent evaluator for instantaneous spatial subformulas.
+* ``bench.compare`` summarizes agreement between automaton and MoonLight runs
+  recorded in ``runs.csv``.
 * ``bench.generate`` regenerates the synthetic ``2D`` and ``3D`` datasets.
 * ``bench.dataset_stats`` summarizes the committed datasets in
   ``trajectory_data/STATISTICS.rst``.
@@ -169,7 +169,7 @@ The standard entry points are:
    python -m bench.run --out results/
    python -m bench.run --suite sweep --out results/
    python -m bench.run --backend both --out results/
-   python -m bench.compare --out results/ --spatial
+   python -m bench.compare --out results/
 
 For the broader experiment sweep used by the repository maintainers, run:
 
@@ -186,6 +186,9 @@ Known Caveats
 
 * The synthetic datasets are intentionally sparse, so some specifications spend
   much of their time on disconnected graphs rather than rich neighborhoods.
+* ``bench.compare`` is a backend agreement report, not a correctness oracle.
+  The benchmark-specific semantics differences behind that comparison are
+  documented in ``specifications.rst``.
 * ``phi2_reach_avoid`` is especially strict on SwarmLab because it demands
   continued connectivity to a ground station within a hop bound.
 * Refusals under a path budget are meaningful results, not crashes: they mark

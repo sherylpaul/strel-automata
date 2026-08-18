@@ -11,3 +11,5 @@ directories.
    Experiment overview and reproduction <experiment-findings>
 
    Benchmark and dataset notes <benchmark-notes>
+
+   Benchmark specification semantics <specifications>

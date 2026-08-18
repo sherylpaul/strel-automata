@@ -3,7 +3,7 @@
 ```shell
 python -m bench.run --out results/                  # every spec, both datasets
 python -m bench.run --backend both --out results/   # add the MoonLight baseline
-python -m bench.compare --out results/ --spatial    # agreement and ground truth
+python -m bench.compare --out results/              # backend agreement
 python -m bench.run --suite sweep --out results/    # one parameter at a time
 python -m bench.run --all-egos --emit-steps         # every ego, per-step rows
 python -m bench.run --runs 1-100 --out results/     # every run, for error bars
@@ -126,9 +126,9 @@ bounds or say why they are where they are.
 ## Baselines
 
 `--backend {automaton,moonlight,both}` picks the monitor; rows carry a
-`backend` column. `bench/compare.py` reports where the two disagree and checks
-each against an independent enumeration of simple paths. See
-`bench/baselines/README.md`.
+`backend` column. `bench/compare.py` reports where the two disagree. See
+`bench/baselines/README.md` for the MoonLight setup and
+`docs/specifications.rst` for the semantics caveats behind the comparison.
 
 ## Sweeps
 

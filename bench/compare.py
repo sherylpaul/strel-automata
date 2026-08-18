@@ -1,16 +1,9 @@
-"""Cross-checking the backends against each other and against ground truth.
+"""Cross-check backend verdicts recorded in ``runs.csv``.
 
-Two comparisons:
-
-* **Verdicts** -- for every ego both backends monitored, do they agree? Read from
-  a ``runs.csv`` produced with ``--backend both``.
-* **Spatial subformulas** -- a specification's instantaneous spatial parts are
-  evaluated a third way, by shortest paths over the graph, and all three are
-  compared per location and timestep. Where two monitors disagree this is what
-  says which one is right.
+This module compares automaton and MoonLight outputs that were produced by
+``bench.run --backend both``.
 
     python -m bench.compare --out results/
-    python -m bench.compare --out results/ --spatial
 """
 
 from __future__ import annotations
@@ -19,30 +12,14 @@ import argparse
 import csv
 import math
 import sys
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
-
-import networkx as nx
-import numpy as np
-import numpy.typing as npt
-from logic_asts.base import And, Not, Or, Variable
-from logic_asts.base import Literal as BoolLiteral
-from logic_asts.spec import Expr
-from logic_asts.strel import Escape, Everywhere, Reach, Somewhere, STRELExpr
 
 from bench.baselines.moonlight import MARKER_SENTINEL
-from bench.measure import measure_run
-from bench.run import build_main_suite, default_specs, parse_runs
-from bench.scenarios import Scenario
-from strel_automata.spatial import SpatialModel
+from bench.run import parse_runs
 
-__all__ = ["Agreement", "evaluate_spatial", "spatial_subformulas"]
-
-
-class NotInstantaneous(Exception):
-    """A subformula whose value at one timestep needs more than that timestep."""
+__all__ = ["Agreement", "compare_verdicts"]
 
 
 @dataclass
@@ -60,220 +37,6 @@ class Agreement:
     @property
     def total(self) -> int:
         return self.agree + self.disagree
-
-
-# --------------------------------------------------------------------------
-# Ground truth for the instantaneous spatial fragment
-
-
-def spatial_subformulas[AP: str](expr: STRELExpr[AP]) -> list[Expr]:
-    """The spatial subformulas that depend on one timestep only.
-
-    A spatial operator wrapping a temporal one cannot be checked a timestep at a
-    time, so it is left out.
-    """
-    found: list[Expr] = []
-    for node in expr.iter_subtree():
-        if isinstance(node, Somewhere | Everywhere | Reach | Escape):
-            try:
-                _assert_instantaneous(node)
-            except NotInstantaneous:
-                continue
-            found.append(node)
-    return found
-
-
-def _assert_instantaneous(expr: Expr) -> None:
-    allowed = (
-        BoolLiteral,
-        Variable,
-        Not,
-        And,
-        Or,
-        Somewhere,
-        Everywhere,
-        Reach,
-        Escape,
-    )
-    for node in expr.iter_subtree():
-        if not isinstance(node, allowed):
-            raise NotInstantaneous(
-                f"compare: {type(node).__name__} needs more than one timestep"
-            )
-
-
-def evaluate_spatial(
-    expr: Expr,
-    graph: SpatialModel,
-    labels: Mapping[str, npt.NDArray[np.bool_]],
-    *,
-    dist_attr: str,
-) -> npt.NDArray[np.bool_]:
-    """Evaluate an instantaneous formula at every location, by shortest paths.
-
-    Independent of the automaton and of MoonLight: this walks the graph directly,
-    so it is a third opinion rather than a restatement of either.
-
-    :param labels: one Boolean vector per atomic predicate, indexed by location.
-    :raises NotInstantaneous: for a temporal operator.
-    """
-    nodes = sorted(graph.nodes)
-    size = len(nodes)
-
-    def rec(node: Expr) -> npt.NDArray[np.bool_]:
-        match node:
-            case BoolLiteral(value=value):
-                return np.full(size, bool(value))
-            case Variable(name=name):
-                return np.asarray(labels[str(name)], dtype=bool)
-            case Not(arg=arg):
-                return ~rec(arg)
-            case And(args=args):
-                out = rec(args[0])
-                for a in args[1:]:
-                    out = out & rec(a)
-                return out
-            case Or(args=args):
-                out = rec(args[0])
-                for a in args[1:]:
-                    out = out | rec(a)
-                return out
-            case Somewhere(arg=arg, interval=interval, dist_fn=fn):
-                return _reach(
-                    np.full(size, True), rec(arg), graph, interval, fn or dist_attr
-                )
-            case Everywhere(arg=arg, interval=interval, dist_fn=fn):
-                # everywhere phi = !somewhere !phi
-                return ~_reach(
-                    np.full(size, True), ~rec(arg), graph, interval, fn or dist_attr
-                )
-            case Reach(lhs=lhs, rhs=rhs, interval=interval, dist_fn=fn):
-                return _reach(rec(lhs), rec(rhs), graph, interval, fn or dist_attr)
-            case Escape(arg=arg, interval=interval, dist_fn=fn):
-                return _escape(rec(arg), graph, interval, fn or dist_attr)
-            case _:
-                raise NotInstantaneous(
-                    f"compare: no ground truth for {type(node).__name__}"
-                )
-
-    return rec(expr)
-
-
-def _escape(
-    arg: npt.NDArray[np.bool_],
-    graph: SpatialModel,
-    interval: object,
-    attr: str,
-) -> npt.NDArray[np.bool_]:
-    """``escape[d1,d2] arg`` at every location.
-
-    Holds when some path of ``arg`` locations leads from the source to a location
-    whose *shortest-path* distance from the source lies in the interval. The
-    interval constrains the endpoints only, not the route walked, so the distance is
-    measured in the whole graph while the route is confined to ``arg``.
-
-    Asking only whether such a location is reachable within the ``arg``-induced
-    subgraph is enough: any walk collapses to a simple path over the same nodes.
-    That is deliberately not how the automaton does it, which is the point of a
-    reference implementation.
-    """
-    lower = float(getattr(interval, "start", None) or 0.0)
-    end = getattr(interval, "end", None)
-    upper = float("inf") if end is None else float(end)
-
-    out = np.zeros(len(arg), dtype=bool)
-    for source in range(len(arg)):
-        if not arg[source]:
-            continue
-        lengths = cast(
-            "Mapping[int, float]",
-            nx.shortest_path_length(graph, source=source, weight=attr),
-        )
-        targets = {n for n, d in lengths.items() if lower <= float(d) <= upper}
-        if not targets:
-            continue
-
-        # Flood the arg-induced subgraph outwards from the source.
-        seen = {source}
-        frontier = [source]
-        while frontier and not (seen & targets):
-            node = frontier.pop()
-            for _, raw in graph.edges([node]):
-                nxt = int(raw)
-                if nxt not in seen and arg[nxt]:
-                    seen.add(nxt)
-                    frontier.append(nxt)
-        out[source] = bool(seen & targets)
-    return out
-
-
-def _reach(
-    lhs: npt.NDArray[np.bool_],
-    rhs: npt.NDArray[np.bool_],
-    graph: SpatialModel,
-    interval: object,
-    attr: str,
-) -> npt.NDArray[np.bool_]:
-    """``lhs reach[d1,d2] rhs`` at every location.
-
-    A path counts when every location strictly before its end satisfies ``lhs``,
-    its end satisfies ``rhs``, and its length lies in the interval.
-
-    Enumerates simple paths by depth-first search rather than taking shortest
-    distances. Shortest distances are not enough: with a positive lower bound the
-    shortest route to a location can fall below the interval while a longer simple
-    route lands inside it, and a distance-only reference would also count a walk
-    that revisits a location. Both matter here, since a marker predicate holds only
-    at the ego and reaching it again needs a cycle.
-    """
-    lower = float(getattr(interval, "start", None) or 0.0)
-    end = getattr(interval, "end", None)
-    upper = float("inf") if end is None else float(end)
-
-    def walk(node: int, dist: float, visited: frozenset[int]) -> bool:
-        for _, raw, weight in graph.edges([node], data=attr, default=1.0):
-            nxt = int(raw)
-            if nxt in visited:
-                continue
-            total = dist + float(weight)
-            if total > upper:
-                continue
-            if rhs[nxt] and lower <= total <= upper:
-                return True
-            if lhs[nxt] and walk(nxt, total, visited | {nxt}):
-                return True
-        return False
-
-    out = np.zeros(len(lhs), dtype=bool)
-    for source in range(len(lhs)):
-        # The zero-length path: the source itself, when the interval admits 0.
-        if lower <= 0.0 <= upper and rhs[source]:
-            out[source] = True
-        elif lhs[source]:
-            out[source] = walk(source, 0.0, frozenset({source}))
-    return out
-
-
-def _labels_at(
-    scenario: Scenario, step: int, atoms: Sequence[str], ego: int
-) -> dict[str, npt.NDArray[np.bool_]]:
-    """Label every location at ``step``, as seen from ``ego``.
-
-    The ego matters: a marker predicate holds only at the location being
-    monitored, so ground truth has to be recomputed per ego rather than once.
-    """
-    label_fn = scenario.make_label_fn(ego)
-    graph = scenario.graphs[step]
-    return {
-        ap: np.array(
-            [bool(label_fn(graph, loc, ap)) for loc in range(scenario.locations)]
-        )
-        for ap in atoms
-    }
-
-
-# --------------------------------------------------------------------------
-# Comparisons
 
 
 def compare_verdicts(
@@ -338,63 +101,6 @@ def compare_verdicts(
     ]
 
 
-def compare_spatial(
-    scenario: Scenario,
-    spec_name: str,
-    expr: STRELExpr[str],
-    *,
-    steps: int | None = None,
-) -> Iterator[Agreement]:
-    """Check each instantaneous spatial subformula against shortest-path truth.
-
-    Compares the automaton against ground truth over every location and timestep.
-    A disagreement here is a defect, not a convention difference.
-    """
-    horizon = steps if steps is not None else scenario.steps
-    for sub in spatial_subformulas(expr):
-        atoms = sorted(
-            {str(n.name) for n in sub.iter_subtree() if isinstance(n, Variable)}
-        )
-        mismatched: list[int] = []
-        agree = disagree = 0
-        for step in range(horizon):
-            single = Scenario(
-                name=scenario.name,
-                graphs=[scenario.graphs[step]],
-                locations=scenario.locations,
-                make_label_fn=scenario.make_label_fn,
-                egos=list(range(scenario.locations)),
-                dist_attr=scenario.dist_attr,
-                predicates=scenario.predicates,
-            )
-            for loc in range(scenario.locations):
-                truth = evaluate_spatial(
-                    sub,
-                    scenario.graphs[step],
-                    _labels_at(scenario, step, atoms, loc),
-                    dist_attr=scenario.dist_attr,
-                )
-                got = bool(
-                    measure_run(
-                        single, spec_name, cast("STRELExpr[str]", sub), loc
-                    ).record.verdict
-                )
-                if got == bool(truth[loc]):
-                    agree += 1
-                else:
-                    disagree += 1
-                    mismatched.append(loc)
-        yield Agreement(
-            scenario=scenario.name,
-            spec=f"{spec_name} :: {sub}",
-            left="automaton",
-            right="shortest-path truth",
-            agree=agree,
-            disagree=disagree,
-            disagreeing=sorted(set(mismatched)),
-        )
-
-
 def _report(title: str, agreements: Sequence[Agreement]) -> None:
     print(f"\n{title}")
     print("-" * len(title))
@@ -427,6 +133,7 @@ def _summarise(agreements: Sequence[Agreement]) -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    raw_argv = list(argv) if argv is not None else sys.argv[1:]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=Path("results"))
     parser.add_argument("--trajectory-root", type=Path, default=Path("trajectory_data"))
@@ -436,32 +143,41 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="run selection like 1-100 or 1-5,20; overrides --run",
     )
-    parser.add_argument("--max-steps", type=int, default=None)
     parser.add_argument(
-        "--spatial", action="store_true", help="also check spatial subformulas"
+        "--spatial",
+        action="store_true",
+        help="deprecated no-op; kept for compatibility with old invocations",
     )
     parser.add_argument(
-        "--spatial-steps", type=int, default=12, help="timesteps to check"
+        "--spatial-steps",
+        type=int,
+        default=12,
+        help="deprecated no-op; kept for compatibility with old invocations",
     )
-    # build_main_suite reads this to pick the labelling; the ground truth itself is
-    # Boolean, so the spatial check compares against Boolean labels either way.
     parser.add_argument(
         "--specs",
         default=None,
-        help="comma-separated specification names, matching the bench.run stage",
+        help="accepted for compatibility with bench.run stage selection",
     )
     parser.add_argument(
         "--algebra",
         choices=("boolean", "lattice"),
         default="boolean",
-        help="which labelling the compared runs were monitored with",
+        help="accepted for compatibility with the compared runs",
     )
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw_argv)
 
     try:
         args.runs = parse_runs(args.runs) if args.runs else [args.run]
     except ValueError as err:
         parser.error(str(err))
+
+    if args.spatial or "--spatial-steps" in raw_argv:
+        print(
+            "note: the spatial oracle path was removed; "
+            "bench.compare now performs backend agreement analysis only",
+            file=sys.stderr,
+        )
 
     runs = args.out / "runs.csv"
     if runs.is_file():
@@ -471,22 +187,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         print(f"note: {runs} not found; skipping verdict comparison", file=sys.stderr)
 
-    if args.spatial:
-        suite = build_main_suite(args)
-        agreements: list[Agreement] = []
-        for scenario, _ in suite:
-            for name, expr in default_specs(scenario.steps):
-                if args.specs and name not in args.specs.split(","):
-                    continue
-                atoms = {
-                    str(n.name) for n in expr.iter_subtree() if isinstance(n, Variable)
-                }
-                if not atoms <= scenario.predicates:
-                    continue
-                agreements.extend(
-                    compare_spatial(scenario, name, expr, steps=args.spatial_steps)
-                )
-        _report("Spatial subformulas: automaton vs shortest-path truth", agreements)
     return 0
 
 

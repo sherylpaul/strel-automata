@@ -51,7 +51,7 @@ and a `label_fn` returning margins to get robustness instead.
 python -m bench.run --out results/                   # per-step latency, |Q|, paths
 python -m bench.run --suite sweep --out results/     # horizon, hop bound, |L|
 python -m bench.run --backend both --out results/    # add the MoonLight baseline
-python -m bench.compare --out results/ --spatial     # agreement, and ground truth
+python -m bench.compare --out results/               # backend agreement summary
 ```
 
 The datasets are regenerable, and the defaults reproduce the committed files exactly:
@@ -65,4 +65,5 @@ python -m bench.generate --dim 3D --out trajectory_data
 `--emit-steps` adds a row per timestep.
 See `bench/README.md` for the columns, the timing method,
 which column supports which claim in the paper, and what not to report;
-and `bench/baselines/README.md` for the MoonLight setup.
+`bench/baselines/README.md` for the MoonLight setup;
+and `docs/specifications.rst` for benchmark-spec semantics notes.

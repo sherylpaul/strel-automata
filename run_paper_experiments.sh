@@ -82,7 +82,7 @@ queue() {  # queue <name> <dir> <shell command>
 queue "main / cheap specs" main \
   "$(cmd run --runs "$RUNS" --egos "$EGOS" --specs "$CHEAP" \
        --path-budget "$BUDGET" --out "$OUT/main") \
-   && $(cmd compare --runs "$RUNS" --specs "$CHEAP" --spatial --spatial-steps 12 \
+   && $(cmd compare --runs "$RUNS" --specs "$CHEAP" \
        --out "$OUT/main")"
 queue "main / phi1" main-phi1 \
   "$(cmd run --runs "$RUNS" --egos "$EGOS" --specs "$PHI1" \
@@ -94,8 +94,8 @@ queue "main / phi1" main-phi1 \
 queue "main / lattice, cheap specs" lattice \
   "$(cmd run --runs "$RUNS" --egos "$EGOS" --specs "$CHEAP" --algebra lattice \
        --path-budget "$BUDGET" --out "$OUT/lattice") \
-   && $(cmd compare --runs "$RUNS" --specs "$CHEAP" --algebra lattice --spatial \
-       --spatial-steps 12 --out "$OUT/lattice")"
+   && $(cmd compare --runs "$RUNS" --specs "$CHEAP" --algebra lattice \
+       --out "$OUT/lattice")"
 queue "main / lattice, phi1" lattice-phi1 \
   "$(cmd run --runs "$RUNS" --egos "$EGOS" --specs "$PHI1" --algebra lattice \
        --path-budget "$BUDGET" --out "$OUT/lattice-phi1")"
@@ -146,7 +146,7 @@ queue "moonlight / cheap specs" moonlight \
   "$(cmd run --runs "$RUNS" --egos "$EGOS" --specs "$CHEAP" --backend both \
        --path-budget "$BUDGET" --moonlight-timeout "$TIMEOUT" \
        --out "$OUT/moonlight") \
-   && $(cmd compare --runs "$RUNS" --specs "$CHEAP" --spatial --spatial-steps 12 \
+   && $(cmd compare --runs "$RUNS" --specs "$CHEAP" \
        --out "$OUT/moonlight")"
 queue "moonlight / phi1" moonlight-phi1 \
   "$(cmd run --runs "$RUNS" --egos "$EGOS" --specs "$PHI1" --backend both \

@@ -6,7 +6,7 @@ backend over the same scenarios and specifications:
 
 ```shell
 python -m bench.run --backend both --out results/
-python -m bench.compare --out results/ --spatial
+python -m bench.compare --out results/
 python -m bench.baselines.smoke_moonlight        # is the JVM wired up?
 ```
 
@@ -84,11 +84,9 @@ fail with `OutOfMemoryError`.
 "distance zero". Emitting those as edges gives them zero weight and every metric
 spatial operator collapses.
 
-## Accuracy
+## Semantics Notes
 
-`bench/compare.py` checks both backends against a third opinion: a depth-first
-enumeration of simple paths, sharing no code with either monitor. Over 2D and 3D
-run 1, the automaton matches that reference exactly on every spatial subformula,
-while MoonLight disagrees with it on a small fraction of (location, timestep)
-pairs -- both missing satisfied cases and reporting unsatisfied ones. Treat its
-verdicts as a cross-check, not an oracle.
+MoonLight is the external baseline for these experiments, not an oracle.
+`bench.compare.py` reports backend agreement from `runs.csv`.
+For the benchmark-specific semantics differences that affect how to read that
+agreement, see `docs/specifications.rst`.

@@ -23,7 +23,6 @@ Across those suites, the harness measures:
 * end-to-end monitor cost per step and per trace;
 * lazy automaton state growth against the static bound;
 * path enumeration volume for spatial operators;
-* Boolean agreement with an independent evaluator;
 * agreement with the MoonLight baseline where that comparison is enabled;
 * path-budget refusals for cases where exhaustive enumeration becomes too
   expensive.
@@ -37,18 +36,14 @@ The maintained experiments support the following conclusions.
 Correctness
 -----------
 
-The strongest correctness check in this repository is the independent evaluator
-used by ``bench.compare --spatial``. It checks each instantaneous spatial
-subformula directly on the graph rather than by replaying the automaton logic.
+This repository reports backend agreement rather than an internal oracle.
+MoonLight is the external baseline, and ``bench.compare`` summarizes agreement
+between the recorded automaton and MoonLight runs.
 
-In the maintained runs, that check is intended to be the primary source of truth:
-
-* the automaton and the independent evaluator agree on the Boolean spatial
-  fragment;
-* the same comparison can be run under the lattice algebra, with tolerance on
-  robustness values instead of simple sign agreement;
-* MoonLight disagreement should be read as a backend comparison, not as the
-  main validation source.
+The benchmark-specific semantics differences matter when interpreting a mismatch.
+See ``specifications.rst`` for the canonical notes on which specification
+families are low-risk or high-risk relative to the original paper semantics and
+to MoonLight's implementation.
 
 The disagreements that do appear against MoonLight are concentrated in formulas
 that combine spatial routing with positive lower bounds or long temporal
@@ -149,14 +144,14 @@ Run the MoonLight comparison:
 .. code-block:: shell
 
    python -m bench.run --backend both --out results/moonlight
-   python -m bench.compare --out results/moonlight --spatial
+   python -m bench.compare --out results/moonlight
 
 Run quantitative monitoring:
 
 .. code-block:: shell
 
    python -m bench.run --algebra lattice --path-budget 200000 --out results/lattice
-   python -m bench.compare --algebra lattice --out results/lattice --spatial
+   python -m bench.compare --algebra lattice --out results/lattice
 
 Run the SwarmLab suite:
 
@@ -191,8 +186,9 @@ The columns to look at first are:
 * ``outcome`` and ``path_budget`` for refusals;
 * ``backend`` and ``batched`` when comparing to MoonLight.
 
-``bench.compare`` prints agreement summaries. For repository maintenance, the
-independent spatial check is the key regression test.
+``bench.compare`` prints backend agreement summaries. Read those results
+alongside ``specifications.rst`` when the compared backends do not share the
+same semantics exactly.
 
 
 Practical Reproduction Settings
