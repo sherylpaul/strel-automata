@@ -18,8 +18,8 @@ RUNS=${RUNS:-1-100}
 EGOS=${EGOS:-5}
 BUDGET=${BUDGET:-200000}
 TIMEOUT=${TIMEOUT:-300}
-STEPS=${STEPS:-}         # truncate bench.run traces for a fast pass; long-horizon
-                         # MoonLight shards may still become unmonitorable
+STEPS=${STEPS:-} # truncate bench.run traces for a fast pass; long-horizon
+# MoonLight shards may still become unmonitorable
 JOBS=${JOBS:-1}
 OUT=${OUT:-results/paper}
 LOG="$OUT/REPORT.txt"
@@ -31,9 +31,9 @@ mkdir -p "$OUT" "$RAW" "$FAMILY_ROOT"
 : >"$TASKS"
 
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 \
-       NUMEXPR_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
+  NUMEXPR_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
 
-if [ -n "${PYTHON:-}" ]; then
+if [ "${PYTHON:-}" != "" ]; then
   read -r -a PY <<<"$PYTHON"
 elif [ -x .venv/bin/python ]; then
   PY=(.venv/bin/python)
@@ -53,7 +53,7 @@ fi
 echo "interpreter: ${PY[*]}, JOBS=$JOBS, cores $(nproc --all)"
 
 CAP=()
-[ -n "$STEPS" ] && CAP=(--max-steps "$STEPS")
+[ "$STEPS" != "" ] && CAP=(--max-steps "$STEPS")
 REPORT_NAMES=()
 REPORT_DIRS=()
 
@@ -118,8 +118,8 @@ for suite in 2D 3D; do
         fi
         queue_shard "$label / $tool" "$shard" \
           "$(run_cmd --suite "$suite" --runs "$RUNS" --egos "$EGOS" \
-               --specs "$spec" --path-budget "$BUDGET" \
-               "${alg_args[*]}" "${tool_args[*]}" --out "$OUT/$shard")"
+            --specs "$spec" --path-budget "$BUDGET" \
+            "${alg_args[*]}" "${tool_args[*]}" --out "$OUT/$shard")"
         register_family "$label" "$family" 1 "$shard"
       done
     done
@@ -140,8 +140,8 @@ for algebra in boolean lattice; do
       fi
       queue_shard "$label / $tool" "$shard" \
         "$(run_cmd --suite swarmlab --runs 1-5 --all-egos \
-             --specs "$spec" --path-budget "$BUDGET" \
-             "${alg_args[*]}" "${tool_args[*]}" --out "$OUT/$shard")"
+          --specs "$spec" --path-budget "$BUDGET" \
+          "${alg_args[*]}" "${tool_args[*]}" --out "$OUT/$shard")"
       register_family "$label" "$family" 1 "$shard"
     done
   done
@@ -155,13 +155,13 @@ for algebra in boolean lattice; do
   family="complexity/horizon/$algebra"
   queue_shard "complexity / horizon / $algebra" "raw/$family" \
     "$(run_cmd --suite horizon --runs 1 --egos "$EGOS" \
-         --path-budget "$BUDGET" "${alg_args[*]}" --out "$OUT/raw/$family")"
+      --path-budget "$BUDGET" "${alg_args[*]}" --out "$OUT/raw/$family")"
   register_family "complexity / horizon / $algebra" "$family" 0 "raw/$family"
 
   family="complexity/hop-location/$algebra"
   queue_shard "complexity / hop-location / $algebra" "raw/$family" \
     "$(run_cmd --suite hop-location --runs 1 --egos "$EGOS" \
-         --path-budget "$BUDGET" "${alg_args[*]}" --out "$OUT/raw/$family")"
+      --path-budget "$BUDGET" "${alg_args[*]}" --out "$OUT/raw/$family")"
   register_family "complexity / hop-location / $algebra" "$family" 0 "raw/$family"
 done
 
@@ -171,13 +171,13 @@ for r in 5 10 15 20 25 30; do
   latt_shard="raw/complexity/density/lattice/r$r"
   gen=":"
   [ -f "$root/2D/traj_1.npz" ] || gen="$(bench_cmd generate --dim 2D --runs 5 \
-      --sensing-threshold "$r" --communication-threshold "$((r + 8))" --out "$root")"
+    --sensing-threshold "$r" --communication-threshold "$((r + 8))" --out "$root")"
   queue_shard "complexity / density / r$r" "raw/complexity/density/r$r" \
     "$gen \
      && $(run_cmd --suite 2D --runs 1-5 --egos "$EGOS" --path-budget "$BUDGET" \
-         --trajectory-root "$root" --out "$OUT/$bool_shard") \
+      --trajectory-root "$root" --out "$OUT/$bool_shard") \
      && $(run_cmd --suite 2D --runs 1-5 --egos "$EGOS" --path-budget "$BUDGET" \
-         --algebra lattice --trajectory-root "$root" --out "$OUT/$latt_shard")"
+        --algebra lattice --trajectory-root "$root" --out "$OUT/$latt_shard")"
   register_family "complexity / density / boolean" "complexity/density/boolean" 0 "$bool_shard"
   register_family "complexity / density / lattice" "complexity/density/lattice" 0 "$latt_shard"
 done
@@ -189,13 +189,13 @@ for algebra in boolean lattice; do
   family="complexity/per-step/2D/$algebra"
   queue_shard "complexity / per-step / 2D / $algebra" "raw/$family" \
     "$(run_cmd --suite 2D --runs 1 --egos "$EGOS" --emit-steps \
-         --path-budget "$BUDGET" "${alg_args[*]}" --out "$OUT/raw/$family")"
+      --path-budget "$BUDGET" "${alg_args[*]}" --out "$OUT/raw/$family")"
   register_family "complexity / per-step / 2D / $algebra" "$family" 0 "raw/$family"
 
   family="complexity/per-step/swarmlab/$algebra"
   queue_shard "complexity / per-step / swarmlab / $algebra" "raw/$family" \
     "$(run_cmd --suite swarmlab --runs 3 --all-egos --emit-steps \
-         --path-budget "$BUDGET" "${alg_args[*]}" --out "$OUT/raw/$family")"
+      --path-budget "$BUDGET" "${alg_args[*]}" --out "$OUT/raw/$family")"
   register_family "complexity / per-step / swarmlab / $algebra" "$family" 0 "raw/$family"
 done
 
