@@ -16,6 +16,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
+
 from bench.baselines.moonlight import MARKER_SENTINEL
 from bench.run import parse_runs
 
@@ -40,12 +42,15 @@ class Agreement:
 
 
 def compare_verdicts(
-    rows: Sequence[Mapping[str, str]], *, tolerance: float = 1e-6
+    rows: Sequence[Mapping[str, str]],
+    *,
+    tolerance: float = 1e-6,
+    relative_tolerance: float = 1e-6,
 ) -> list[Agreement]:
     """Pair the backends' verdicts by ``(scenario, spec, ego)``.
 
     A run monitored in the lattice algebra reports a robustness, and the two
-    backends are compared on that rather than on its sign, within ``tolerance``.
+    backends are compared on that rather than on its sign, within tolerance.
     Comparing the sign alone would pass whenever both agree on satisfaction while
     disagreeing about by how much, which is the part the weighted construction is
     responsible for.
@@ -53,6 +58,14 @@ def compare_verdicts(
     :param tolerance: absolute agreement window on a robustness. Floating-point
         association differs between a fold over paths and MoonLight's own order,
         so exact equality is not the right test.
+    :param relative_tolerance: agreement window proportional to the magnitude
+        compared. An infinite label reaches MoonLight as the finite sentinel
+        ``MARKER_SENTINEL``, and the formula shifts it by a small amount on the
+        way through, so the two monitors report a saturated value as ``inf`` and
+        as ``999999.5``. An absolute window alone scores that as a disagreement.
+        The default puts the window near ``1.0`` at the sentinel and near
+        ``1e-4`` at the magnitudes real robustness takes on these datasets, which
+        is orders of magnitude below the smallest genuine difference observed.
     """
 
     def value(row: Mapping[str, str]) -> bool | float:
@@ -69,7 +82,11 @@ def compare_verdicts(
     def same(left: bool | float, right: bool | float) -> bool:
         if isinstance(left, bool) or isinstance(right, bool):
             return bool(left) == bool(right)
-        return abs(clamp(left) - clamp(right)) <= tolerance
+        return bool(
+            np.isclose(
+                clamp(left), clamp(right), rtol=relative_tolerance, atol=tolerance
+            )
+        )
 
     verdicts: dict[tuple[str, str, str], dict[str, bool | float]] = {}
     for row in rows:

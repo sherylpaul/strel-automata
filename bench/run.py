@@ -146,6 +146,7 @@ def build_trajectory_suite(
                     index,
                     max_steps=args.max_steps,
                     quantitative=args.algebra == "lattice",
+                    tag=args.scenario_tag,
                 )
             except DegenerateTrace as err:
                 # One unusable run must not take the other 99 with it.
@@ -170,7 +171,12 @@ def build_swarmlab_suite(args: argparse.Namespace) -> list[tuple[Scenario, SpecS
     root = Path(args.trajectory_root) / "swarmlab"
     for index in args.runs:
         try:
-            scenario = swarmlab_scenario(root, index, max_steps=args.max_steps)
+            scenario = swarmlab_scenario(
+                root,
+                index,
+                max_steps=args.max_steps,
+                quantitative=args.algebra == "lattice",
+            )
         except FileNotFoundError as err:
             print(f"skip: {err}", file=sys.stderr)
             continue
@@ -411,6 +417,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--scenarios",
         default=None,
         help="comma-separated scenario names to run; default is all scenarios in the suite.",
+    )
+    parser.add_argument(
+        "--scenario-tag",
+        default="",
+        help="infix for scenario names, as in 2D_<tag>_run1. Needed when several"
+        " shards share a dimension and run index but not a dataset, so that a"
+        " merge over them keeps the two apart.",
     )
     parser.add_argument(
         "--algebra",

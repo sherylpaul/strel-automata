@@ -91,9 +91,6 @@ class Scenario:
 
         for graph in self.graphs:
             edge_counts.append(float(graph.number_of_edges()))
-            out_degrees.append(
-                float(graph.number_of_edges()) / self.locations if self.locations else 0.0
-            )
             edge_sets.append(
                 frozenset(cast("Iterable[tuple[Location, Location]]", graph.edges))
             )
@@ -104,6 +101,14 @@ class Scenario:
                 loc: tuple(cast("Iterable[Location]", graph.neighbors(loc)))
                 for loc in graph.nodes
             }
+            # The successors are what a spatial operator branches over, so count
+            # those rather than edges: on an undirected graph an edge is a
+            # successor of both its endpoints, and dividing edges by locations
+            # would report half the branching factor.
+            successor_count = sum(len(nodes) for nodes in successors.values())
+            out_degrees.append(
+                successor_count / self.locations if self.locations else 0.0
+            )
             for loc in graph.nodes:
                 one_hop = set(successors[loc])
                 two_hop = set(one_hop)
@@ -181,6 +186,7 @@ def trajectory_scenario(
     adjacency: str = "G_sense",
     stations: int = 2,
     quantitative: bool = False,
+    tag: str = "",
 ) -> Scenario:
     """Build a scenario from the trajectory data.
 
@@ -206,6 +212,9 @@ def trajectory_scenario(
         algebra. ``goal`` and ``obstacle`` carry a signed distance in position
         units; the marker predicates are a hard fact with no natural magnitude and
         take the lattice bounds, so they never decide a max-min value.
+    :param tag: distinguishes datasets that share a dimension and run index, as
+        the density sweep's regenerated roots do. Without it those scenarios all
+        answer to the same name and a merge over them pools distinct traces.
     :raises DegenerateTrace: if the resulting trace never changes.
     """
     folder = Path(root) / dimension
@@ -264,7 +273,7 @@ def trajectory_scenario(
         return label_fn
 
     scenario = Scenario(
-        name=f"{dimension}_run{index}",
+        name=f"{dimension}_{tag}_run{index}" if tag else f"{dimension}_run{index}",
         graphs=graphs,
         locations=int(trajectories.shape[1]),
         make_label_fn=make_label_fn,
@@ -284,6 +293,7 @@ def swarmlab_scenario(
     *,
     goal_radius: float = 20.0,
     max_steps: int | None = None,
+    quantitative: bool = False,
 ) -> Scenario:
     """Build a scenario from a converted SwarmLab run.
 
@@ -300,6 +310,10 @@ def swarmlab_scenario(
     :param root: the directory holding ``traj_``/``graph_``/``map_`` archives.
     :param goal_radius: drones nearer the goal than this satisfy ``goal``. The
         original pipeline used 0.5m, which no drone ever achieved.
+    :param quantitative: label with margins rather than booleans, for the lattice
+        algebra, as :func:`trajectory_scenario` does. Without it a lattice run
+        over these maps monitors Boolean labels lifted to the lattice bounds, so
+        every verdict saturates and no margin decides anything.
     :raises FileNotFoundError: if either archive of the pair is missing.
     :raises DegenerateTrace: if the resulting trace never changes.
     """
@@ -339,18 +353,29 @@ def swarmlab_scenario(
             graph.nodes[loc]["clearance"] = float(gaps.min()) if gaps.size else np.inf
 
     def make_label_fn(ego: Location) -> LabelFn[str]:
-        def label_fn(graph: SpatialModel, loc: Location, ap: str) -> bool:
+        def marker(held: bool) -> bool | float:
+            if not quantitative:
+                return held
+            return math.inf if held else -math.inf
+
+        def label_fn(graph: SpatialModel, loc: Location, ap: str) -> bool | float:
             match ap:
                 case "goal":
+                    if quantitative:
+                        return goal_radius - graph.nodes[loc]["dist_to_goal"]
                     return graph.nodes[loc]["dist_to_goal"] < goal_radius
                 case "obstacle":
+                    # Clearance is positive outside a footprint, so the margin by
+                    # which `obstacle` holds is its negation.
+                    if quantitative:
+                        return -graph.nodes[loc]["clearance"]
                     return graph.nodes[loc]["clearance"] <= 0.0
                 case "label_agent":
-                    return loc == ego
+                    return marker(loc == ego)
                 case "drone":
-                    return loc >= stations
+                    return marker(loc >= stations)
                 case "groundstation":
-                    return loc < stations
+                    return marker(loc < stations)
                 case _:
                     raise KeyError(f"scenario: no label for {ap!r}")
 

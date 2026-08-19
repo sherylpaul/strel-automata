@@ -239,9 +239,10 @@ for r in 5 10 15 20 25 30; do
   queue_shard "complexity / density / r$r" "raw/complexity/density/r$r" \
     "$gen \
      && $(run_cmd --suite 2D --runs 1-5 --egos "$EGOS" --path-budget "$BUDGET" \
-      --trajectory-root "$root" --out "$OUT/$bool_shard") \
+      --scenario-tag "r$r" --trajectory-root "$root" --out "$OUT/$bool_shard") \
      && $(run_cmd --suite 2D --runs 1-5 --egos "$EGOS" --path-budget "$BUDGET" \
-        --algebra lattice --trajectory-root "$root" --out "$OUT/$latt_shard")"
+        --scenario-tag "r$r" --algebra lattice --trajectory-root "$root" \
+        --out "$OUT/$latt_shard")"
   register_family "complexity / density / boolean" "complexity/density/boolean" 0 "$bool_shard"
   register_family "complexity / density / lattice" "complexity/density/lattice" 0 "$latt_shard"
 done

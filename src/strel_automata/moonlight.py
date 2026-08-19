@@ -53,17 +53,27 @@ def to_moonlight[AP: Hashable](
     name: str = "phi",
     domain: Literal["boolean", "minmax"] = "boolean",
     dist_attr: str = "hops",
-    threshold: float = 0.5,
+    threshold: float | None = None,
 ) -> str:
     """Render ``expr`` as a complete MoonLight script.
 
     Atomic predicates become ``real`` signal variables compared against
-    ``threshold``, so a Boolean label passed as ``0.0``/``1.0`` round-trips.
+    ``threshold``; MoonLight's formulas are boolean-typed, so a bare signal is a
+    type error even under ``minmax``.
+
+    The threshold is what the two domains disagree about. Under ``boolean`` a
+    label arrives as ``0.0``/``1.0`` and ``0.5`` round-trips it. Under ``minmax``
+    the label is a margin whose own value is the robustness, and MoonLight scores
+    ``x > c`` as ``x - c``, so any nonzero threshold shifts every verdict by that
+    constant. ``0.0`` is the only choice that leaves the margin intact, and it
+    also reproduces the boolean reading ``margin > 0``.
 
     :param name: the formula's name, as passed to ``getMonitor``.
     :param domain: ``boolean`` for truth values, ``minmax`` for robustness.
     :param dist_attr: the edge attribute for spatial operators that do not name
         their own through ``dist_fn``.
+    :param threshold: the cut an atomic predicate is compared against. Defaults
+        to ``0.5`` under ``boolean`` and ``0.0`` under ``minmax``.
     :raises MoonlightUnsupported: for an operator with no MoonLight counterpart, or
         if one script would need two different edge attributes.
     """
@@ -75,13 +85,14 @@ def to_moonlight[AP: Hashable](
             f" uses {sorted(edges)}"
         )
     edge_attr = edges.pop() if edges else dist_attr
+    cut = threshold if threshold is not None else (0.5 if domain == "boolean" else 0.0)
 
     signal = " ".join(f"real {atom};" for atom in atoms)
     return (
         f"signal {{ {signal} }}\n"
         f"space {{ edges {{ real {edge_attr}; }} }}\n"
         f"domain {domain};\n"
-        f"formula {name} = {_render(expr, threshold, edge_attr)};\n"
+        f"formula {name} = {_render(expr, cut, edge_attr)};\n"
     )
 
 
