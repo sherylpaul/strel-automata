@@ -98,8 +98,10 @@ class Scenario:
                 frozenset(cast("Iterable[tuple[Location, Location]]", graph.edges))
             )
 
+            # ``neighbors`` is ``successors`` on a directed graph and the
+            # adjacency on an undirected one, which the SwarmLab graphs are.
             successors = {
-                loc: tuple(cast("Iterable[Location]", graph.successors(loc)))
+                loc: tuple(cast("Iterable[Location]", graph.neighbors(loc)))
                 for loc in graph.nodes
             }
             for loc in graph.nodes:

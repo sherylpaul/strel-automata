@@ -33,6 +33,8 @@ DONE_DIR="$PROGRESS_ROOT/done"
 mkdir -p "$OUT" "$RAW" "$FAMILY_ROOT" "$RUNNING_DIR" "$DONE_DIR"
 : >"$TASKS"
 rm -f "$RUNNING_DIR"/* "$DONE_DIR"/* 2>/dev/null || true
+# register_family appends, so a stale manifest would list every shard twice.
+find "$FAMILY_ROOT" -name '*.inputs' -delete
 
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 \
   NUMEXPR_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
