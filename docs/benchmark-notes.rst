@@ -116,6 +116,18 @@ The practical consequence is that the synthetic suites are dynamic but sparse.
 Spatial operators are exercised regularly, but large parts of the graph remain
 disconnected, especially in ``2D``.
 
+Each ``runs.csv`` row now repeats a cheap summary of the underlying trace:
+
+* ``mean_edges``: mean directed edge count over the trace;
+* ``p95_edges``: 95th percentile directed edge count over timesteps;
+* ``edge_churn_rate``: mean edge insertions plus deletions per timestep;
+* ``mean_out_degree``: mean directed out-degree over timesteps;
+* ``p95_two_hop_neighborhood``: 95th percentile size of the directed two-hop
+  neighborhood over all timestep/location pairs.
+
+These are scenario-derived rather than monitor-derived, so they should agree
+exactly across the automaton and MoonLight rows for the same scenario.
+
 
 SwarmLab Data In Tree
 ---------------------
@@ -152,6 +164,14 @@ This matters because:
 The benchmark records this distinction through ``paths`` and ``outcome`` in
 ``runs.csv``.
 
+The intended reading is now split cleanly:
+
+* scenario hardness from ``locations``, ``mean_edges``, ``p95_edges``,
+  ``edge_churn_rate``, ``mean_out_degree``, and
+  ``p95_two_hop_neighborhood``;
+* monitor work from ``states_declared``, ``peak_nodes``, ``final_nodes``,
+  ``reach_calls``, ``escape_calls``, ``paths``, and refusals.
+
 
 Quantitative Monitoring
 -----------------------
@@ -175,6 +195,9 @@ Agreement reports therefore need to be read in two layers:
 * exact equality for Boolean verdicts;
 * tolerance-based equality for lattice robustness, with sign agreement as a
   separate diagnostic when exact equality fails systematically.
+
+``peak_rss_bytes`` remains a process-wide high-water mark, not a clean monitor
+memory metric. It should not be promoted into the headline findings.
 
 
 Reproducing The Datasets
@@ -249,6 +272,21 @@ Family merging and comparison are separate steps:
 
 The second command is meaningful only for merged comparison families that
 contain both backends.
+
+The primary output columns to read are:
+
+* scenario descriptors: ``locations``, ``mean_edges``, ``p95_edges``,
+  ``edge_churn_rate``, ``mean_out_degree``, ``p95_two_hop_neighborhood``;
+* latency: ``mean_nanos``, ``p50_nanos``, ``p95_nanos``, ``p99_nanos``,
+  ``total_nanos``;
+* automaton size: ``states_declared`` and the static bound ``state_bound``;
+* symbolic state: ``peak_nodes``, ``final_nodes``, ``peak_pending``;
+* path work: ``paths``, ``reach_calls``, ``escape_calls``;
+* refusal and comparison metadata: ``outcome``, ``path_budget``, ``backend``,
+  ``batched``, ``robustness``, ``verdict``.
+
+``state_bound`` is the syntactic bound ``2|L||phi|``. It is not a measured
+"before pruning" automaton size.
 
 For the broader experiment sweep used by the repository maintainers, run:
 

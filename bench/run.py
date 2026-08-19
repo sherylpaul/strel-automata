@@ -291,8 +291,8 @@ def summarise(records: list[RunRecord]) -> None:
     """Print the table the paper reports, grouped by scenario and specification."""
     header = (
         f"{'backend':<10} {'scenario':<12} {'spec':<30} {'|L|':>4} {'steps':>6} {'egos':>5} "
-        f"{'s/step':>10} {'p99 s':>10} {'s/trace':>10} {'|Q|':>6} {'bound':>7} "
-        f"{'paths':>9} {'refused':>8}"
+        f"{'|E|':>7} {'churn':>7} {'2-hop':>7} {'s/step':>10} {'p99 s':>10} "
+        f"{'s/trace':>10} {'|Q|':>6} {'peak':>7} {'paths':>9} {'refused':>8}"
     )
     print("\n" + header)
     print("-" * len(header))
@@ -314,14 +314,19 @@ def summarise(records: list[RunRecord]) -> None:
         refused = sum(r.outcome != "ok" for r in group)
         print(
             f"{backend:<10} {scenario:<12} {spec:<30} {group[0].locations:>4} {group[0].steps:>6} "
-            f"{n:>5} {per_step:>10.3e} {p99:>10.3e} {per_trace:>10.3e} "
-            f"{max(r.states_declared for r in group):>6} {group[0].state_bound:>7} "
+            f"{n:>5} {group[0].mean_edges:>7.1f} {group[0].edge_churn_rate:>7.1f} "
+            f"{group[0].p95_two_hop_neighborhood:>7.1f} {per_step:>10.3e} "
+            f"{p99:>10.3e} {per_trace:>10.3e} "
+            f"{max(r.states_declared for r in group):>6} {max(r.peak_nodes for r in group):>7} "
             f"{sum(r.paths for r in group):>9} {refused:>6}/{n:<2}"
         )
     print(
         "\ns/trace is the sum over egos of that ego's summed step times; s/step is the"
         "\nmean over egos of that ego's mean step time. Both come from the same pass,"
         "\nso s/trace == s/step * steps * egos exactly."
+        "\n|E| is the mean directed edge count over the trace; churn is the mean edge"
+        "\ninsertions plus deletions per timestep; 2-hop is the p95 two-hop"
+        "\nneighborhood size over all timestep/location pairs."
         "\nrefused counts egos whose enumeration exceeded the path budget."
         "\nFor correctness, run bench.compare: verdicts are left out here because they"
         "\nturn on untuned predicate bounds rather than on the monitor."

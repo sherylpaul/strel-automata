@@ -382,6 +382,7 @@ def measure_moonlight[AP: Hashable](
     )
 
     formula_size = len(list(expr.iter_subtree()))
+    complexity = scenario.complexity
     records = [
         RunRecord(
             backend="moonlight",
@@ -390,6 +391,11 @@ def measure_moonlight[AP: Hashable](
             ego=ego,
             ego_name=scenario.name_of(ego),
             locations=scenario.locations,
+            mean_edges=complexity.mean_edges,
+            p95_edges=complexity.p95_edges,
+            edge_churn_rate=complexity.edge_churn_rate,
+            mean_out_degree=complexity.mean_out_degree,
+            p95_two_hop_neighborhood=complexity.p95_two_hop_neighborhood,
             formula_size=formula_size,
             # The automaton-side counters have no MoonLight counterpart; the
             # backend column is what distinguishes a zero here from a measurement.

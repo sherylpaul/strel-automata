@@ -5,6 +5,18 @@ This page summarizes the current data under ``results/paper/``. Unless noted
 otherwise, every number below is a median over the merged ``runs.csv`` for the
 named family.
 
+The findings are organized around four kinds of measurement that the current
+pipeline actually records cleanly:
+
+* scenario descriptors such as ``|L|``, edge count, churn, and two-hop reach;
+* automaton size via ``states_declared`` rather than an invented pre-pruning
+  machine size;
+* latency via ``p50/p95/p99`` and trace totals;
+* symbolic and spatial work via ``peak_nodes``, ``paths``, and refusals.
+
+``peak_rss_bytes`` is intentionally not a headline metric here. It is a
+process-wide high-water mark, not a clean monitor memory measurement.
+
 The recorded run used:
 
 * synthetic comparison runs: ``2D`` and ``3D``, runs ``1-100``, ``5`` egos per
@@ -41,8 +53,30 @@ Those merged outputs live under ``results/paper/complexity/``. The old
 ``main`` and ``sweep`` labels are gone, and ``both`` is not a reporting axis.
 
 
-Correctness
------------
+Scenario Descriptors
+--------------------
+
+The scenario columns are the first thing to read before interpreting monitor
+cost. ``|L|`` comes directly from the run rows; edge and neighborhood structure
+come from the committed dataset statistics today and from the per-run scenario
+summary fields on newly generated outputs.
+
+For the current paper datasets:
+
+* ``2D`` has ``|L| = 100``, mean out-degree ``1.48``, and effectively full-step
+  churn across the trace.
+* ``3D`` has ``|L| = 30``, mean out-degree ``1.79``, and the same near-total
+  churn.
+* SwarmLab maps range from ``|L| = 6`` to ``21`` and from mean out-degree
+  ``0.28`` to ``6.95``.
+
+That already explains part of the cost story: the synthetic suites are sparse
+but constantly changing, while SwarmLab is usually sparse and slow-moving except
+for dense map 3.
+
+
+Baseline Agreement
+------------------
 
 There is no internal oracle. MoonLight is the only reference, and
 ``bench.compare`` pairs the two backends by ``(scenario, spec, ego)``. Boolean
@@ -96,8 +130,8 @@ and 282/285 comparable ``surround`` rows.
 the other 715 exceeded the path budget and are excluded.
 
 
-Cost Against MoonLight
-----------------------
+Latency Against MoonLight
+-------------------------
 
 Median seconds per step, Boolean algebra:
 
@@ -144,8 +178,8 @@ the formula is not ego-dependent, and the harness divides that call across the
 egos. Only ``mutual_reach`` is genuinely per-ego.
 
 
-Boolean Versus Lattice Cost
----------------------------
+Path Work, Tail Latency, And Refusals
+-------------------------------------
 
 The algebra decides whether spatial search short-circuits. Median automaton
 cost on ``2D``:
@@ -172,8 +206,8 @@ temporal unrolling, not spatial enumeration. ``escape_cluster`` is likewise
 unchanged, because its result saturates.
 
 
-State Growth
-------------
+Automaton Size And Symbolic State
+---------------------------------
 
 The lazily declared state count is fixed per specification and independent of
 the location count, while the static bound scales with it:
@@ -199,8 +233,9 @@ Horizon   States  Paths  s/step
 ========  ======  =====  =========
 
 Beyond horizon 10 the path count is flat for a fixed ego and run, but the cost
-keeps growing with the unrolled temporal state. That is the cleanest current
-example where runtime is not explained by path count.
+keeps growing with the unrolled temporal state. The new run schema should be
+read here as ``states_declared`` plus ``peak_nodes``: the first is the reached
+automaton size, the second the peak symbolic state carried by the monitor.
 
 The ``hop-location`` family holds the specification shape fixed and varies hop
 bound together with location count on the restricted ``2D`` traces. The state
@@ -211,8 +246,8 @@ between ``1.43e-06`` and ``3.50e-06`` across ``L in {10,25,50,100}`` and
 ``2D_L100`` as the hop bound rises from 2 to 6.
 
 
-Graph Density
--------------
+Scenario Complexity And Density
+-------------------------------
 
 The density sweep regenerates the 2D dataset at sensing radii 5 through 30.
 The current merged outputs are scenario-indexed rather than radius-indexed, but
@@ -231,15 +266,19 @@ Under the lattice algebra, density is where the path explosion shows up:
   ``2.7e-04`` to ``3.0e-04`` s/step on the sampled runs.
 
 This family is the clearest current demonstration that quantitative monitoring
-fails because of spatial path growth, not because of automaton size.
+fails because of spatial path growth, not because of automaton size. For reruns
+with the current schema, the relevant columns are not just ``paths`` and
+refusals but also ``mean_edges``, ``p95_edges``, and
+``p95_two_hop_neighborhood``.
 
 
 SwarmLab
 --------
 
 The five maps have 6 to 21 locations and 601 to 801 steps. Their topology
-changes tens of times over a whole flight rather than at every step. Median
-automaton step times by map:
+changes tens of times over a whole flight rather than at every step, so the
+relevant descriptors are ``|L|``, mean out-degree, and the much lower churn
+than on the synthetic suites. Median automaton step times by map:
 
 =====  =========  =========  =========  =========
 Map    Locations  Steps      phi2       phi1
@@ -319,8 +358,13 @@ Reading The Outputs
 and backend), ``summary.json`` (the same rows plus metadata), and ``steps.csv``
 when ``--emit-steps`` is enabled. The columns to read first:
 
-* ``mean_nanos`` and ``total_nanos`` for runtime;
-* ``states_declared`` and ``state_bound`` for automaton size;
+* ``locations``, ``mean_edges``, ``p95_edges``, ``edge_churn_rate``,
+  ``mean_out_degree``, and ``p95_two_hop_neighborhood`` for the trace itself;
+* ``mean_nanos``, ``p50_nanos``, ``p95_nanos``, ``p99_nanos``, and
+  ``total_nanos`` for runtime;
+* ``states_declared`` for reached automaton states and ``state_bound`` for the
+  static ``2|L||phi|`` bound;
+* ``peak_nodes`` and ``final_nodes`` for symbolic monitor size;
 * ``paths``, ``reach_calls``, and ``escape_calls`` for spatial work;
 * ``outcome`` and ``path_budget`` for refusals;
 * ``robustness`` for lattice runs, ``verdict`` for Boolean ones;

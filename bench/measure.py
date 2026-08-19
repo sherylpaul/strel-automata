@@ -60,6 +60,11 @@ class RunRecord:
     ego: int
     ego_name: str
     locations: int
+    mean_edges: float
+    p95_edges: float
+    edge_churn_rate: float
+    mean_out_degree: float
+    p95_two_hop_neighborhood: float
     formula_size: int
     state_bound: int
     states_declared: int
@@ -221,6 +226,7 @@ def measure_run(
         # Under max-min a positive value means satisfied, so the two agree.
         verdict = value if isinstance(value, bool) else float(value) > 0.0
 
+    complexity = scenario.complexity
     record = RunRecord(
         backend="automaton",
         scenario=scenario.name,
@@ -228,6 +234,11 @@ def measure_run(
         ego=ego,
         ego_name=scenario.name_of(ego),
         locations=scenario.locations,
+        mean_edges=complexity.mean_edges,
+        p95_edges=complexity.p95_edges,
+        edge_churn_rate=complexity.edge_churn_rate,
+        mean_out_degree=complexity.mean_out_degree,
+        p95_two_hop_neighborhood=complexity.p95_two_hop_neighborhood,
         formula_size=formula_size,
         state_bound=2 * scenario.locations * formula_size,
         states_declared=len(algebra.context),

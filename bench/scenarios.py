@@ -12,6 +12,7 @@ import json
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import cast
 
@@ -25,6 +26,7 @@ from strel_automata.spatial import Location, SpatialModel
 __all__ = [
     "DegenerateTrace",
     "Scenario",
+    "ScenarioComplexity",
     "swarmlab_scenario",
     "trajectory_scenario",
 ]
@@ -37,6 +39,25 @@ class DegenerateTrace(Exception):
     a temporal or spatial operator is written to detect ever happens. Worth
     refusing rather than reporting.
     """
+
+
+@dataclass(frozen=True)
+class ScenarioComplexity:
+    """Cheap graph and neighborhood summaries for one scenario trace."""
+
+    mean_edges: float
+    p95_edges: float
+    edge_churn_rate: float
+    mean_out_degree: float
+    p95_two_hop_neighborhood: float
+
+
+def _percentile(values: Sequence[float], fraction: float) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    index = min(int(fraction * (len(ordered) - 1)), len(ordered) - 1)
+    return float(ordered[index])
 
 
 @dataclass(frozen=True)
@@ -59,6 +80,48 @@ class Scenario:
     @property
     def steps(self) -> int:
         return len(self.graphs)
+
+    @cached_property
+    def complexity(self) -> ScenarioComplexity:
+        """Scenario-derived graph summaries, shared by every tool on the trace."""
+        edge_counts: list[float] = []
+        out_degrees: list[float] = []
+        two_hop_sizes: list[float] = []
+        edge_sets: list[frozenset[tuple[Location, Location]]] = []
+
+        for graph in self.graphs:
+            edge_counts.append(float(graph.number_of_edges()))
+            out_degrees.append(
+                float(graph.number_of_edges()) / self.locations if self.locations else 0.0
+            )
+            edge_sets.append(
+                frozenset(cast("Iterable[tuple[Location, Location]]", graph.edges))
+            )
+
+            successors = {
+                loc: tuple(cast("Iterable[Location]", graph.successors(loc)))
+                for loc in graph.nodes
+            }
+            for loc in graph.nodes:
+                one_hop = set(successors[loc])
+                two_hop = set(one_hop)
+                for neighbor in one_hop:
+                    two_hop.update(successors.get(neighbor, ()))
+                two_hop.discard(loc)
+                two_hop_sizes.append(float(len(two_hop)))
+
+        edge_events = sum(
+            len(before - after) + len(after - before)
+            for before, after in itertools.pairwise(edge_sets)
+        )
+        intervals = max(len(edge_sets) - 1, 1)
+        return ScenarioComplexity(
+            mean_edges=sum(edge_counts) / len(edge_counts) if edge_counts else 0.0,
+            p95_edges=_percentile(edge_counts, 0.95),
+            edge_churn_rate=edge_events / intervals if len(edge_sets) > 1 else 0.0,
+            mean_out_degree=sum(out_degrees) / len(out_degrees) if out_degrees else 0.0,
+            p95_two_hop_neighborhood=_percentile(two_hop_sizes, 0.95),
+        )
 
     def name_of(self, ego: Location) -> str:
         return self.ego_names.get(ego, str(ego))

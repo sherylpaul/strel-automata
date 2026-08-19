@@ -46,6 +46,7 @@ No best-of-N: `p50`/`p95`/`p99`/`max` are recorded instead.
 | `mean/p50/p95/p99/max_nanos` | per-step latency |
 | `total_nanos` | whole trace, equal to the sum of its steps |
 | `build_nanos` | rewriting the spec and building the automaton, once |
+| `mean_edges`, `p95_edges`, `edge_churn_rate`, `mean_out_degree`, `p95_two_hop_neighborhood` | scenario-derived graph and neighborhood complexity, identical across backends for the same trace |
 | `states_declared` / `state_bound` | states reached, against `2|L||phi|` |
 | `peak_nodes`, `final_nodes`, `peak_pending` | diagram size and outstanding obligations |
 | `reach_calls`, `escape_calls`, `paths` | spatial expansions, and paths enumerated |
@@ -85,7 +86,8 @@ Which column answers which claim.
 | --- | --- |
 | Monitoring is fast enough to be online | `p50/p95/p99/max_nanos`, against the sampling period |
 | Cost per trace is consistent with cost per step | `total_nanos`, `mean_nanos`, `steps` |
-| Memory tracks the specification, not the trace | `peak_nodes`, `final_nodes`, `peak_pending` over `steps` |
+| Scenario hardness is visible in the trace itself | `mean_edges`, `p95_edges`, `edge_churn_rate`, `mean_out_degree`, `p95_two_hop_neighborhood` |
+| Symbolic memory tracks the specification, not the trace | `peak_nodes`, `final_nodes`, `peak_pending` over `steps` |
 | The size bound holds | `states_declared` against `state_bound` |
 | Transition cost escapes that bound | `paths`, `reach_calls`, `escape_calls` |
 | Here is where it stops working | `outcome == "budget_exceeded"`, with `paths` at refusal |
@@ -118,6 +120,8 @@ Do not report:
   They are one call's time divided by the ego count.
 - `peak_rss_bytes` as the monitor's memory when the baseline ran first in the
   same process. It is a process-wide high-water mark and includes the JVM.
+- `state_bound` as a "before pruning" automaton size. It is the static
+  syntactic bound `2|L||phi|`, not a constructed pre-pruning machine.
 - `verdict` when `outcome != "ok"`.
 
 Satisfaction counts are context, not a result. A specification that nothing
