@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
-# Rerun only the shards that crashed in the last run_paper_experiments.sh pass.
+# Rerun the shards of the last run_paper_experiments.sh pass that produced no
+# usable output.
 #
 # A shard records its command on the first line of its stage.log and appends the
-# run's output below it, so a stage.log containing a traceback identifies both a
-# failure and the command that reproduces it. Nothing is hardcoded: whatever
-# crashed last time is what runs.
+# run's output below it, so the log identifies both what went wrong and the
+# command that reproduces it. A shard needs rerunning when its log holds a
+# traceback (it ran and crashed) or holds nothing but the command (it was queued
+# and never ran, or died without a Python-level error -- an argparse exit, an
+# OOM kill, an interrupted pass). Nothing is hardcoded: whatever is broken now is
+# what runs.
 #
-#   ./rerun_crashed.sh          rerun the crashed shards
+#   ./rerun_crashed.sh          rerun the broken shards
 #   ./rerun_crashed.sh -n       list them and exit
 #   JOBS=4 ./rerun_crashed.sh   rerun with 4 in parallel
 #
@@ -14,6 +18,7 @@
 set -euo pipefail
 
 OUT=${OUT:-results/paper}
+RAW="$OUT/raw"
 JOBS=${JOBS:-$(($(nproc) / 2))}
 
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 \
@@ -32,38 +37,45 @@ if [ "${1:-}" = "--one" ]; then
   exit 0
 fi
 
-[ -d "$OUT" ] || { echo "error: no such run directory: $OUT" >&2; exit 1; }
+[ -d "$RAW" ] || { echo "error: no such shard directory: $RAW" >&2; exit 1; }
 
-mapfile -t failed < <(grep -rl Traceback "$OUT" --include=stage.log | sort)
+# Only shard logs, so the merged families' own stage.logs are never touched.
+broken=()
+while IFS= read -r log; do
+  [ -n "$(sed -n '1s/^cmd: //p' "$log")" ] || continue
+  if grep -q Traceback "$log" || [ "$(wc -l <"$log")" -le 2 ]; then
+    broken+=("$log")
+  fi
+done < <(find "$RAW" -name stage.log | sort)
 
-if [ "${#failed[@]}" -eq 0 ]; then
-  echo "no crashed shards under $OUT"
+if [ "${#broken[@]}" -eq 0 ]; then
+  echo "no broken shards under $RAW"
   exit 0
 fi
 
-echo "crashed shards: ${#failed[@]}"
-for log in "${failed[@]}"; do
-  printf '  %s\n' "${log%/stage.log}"
+echo "broken shards: ${#broken[@]}"
+for log in "${broken[@]}"; do
+  if grep -q Traceback "$log"; then
+    printf '  crashed   %s\n' "${log%/stage.log}"
+  else
+    printf '  no output %s\n' "${log%/stage.log}"
+  fi
 done
 
 [ "${1:-}" = "-n" ] && exit 0
 
-# A shard with no recoverable cmd: line cannot be replayed, so stop rather than
-# silently truncate its log.
-for log in "${failed[@]}"; do
-  if [ -z "$(sed -n '1s/^cmd: //p' "$log")" ]; then
-    echo "error: no 'cmd:' line to replay in $log" >&2
-    exit 1
-  fi
-done
-
 echo "rerunning with JOBS=$JOBS"
-printf '%s\0' "${failed[@]}" |
+printf '%s\0' "${broken[@]}" |
   xargs -0 -P "$JOBS" -I{} bash "$0" --one {}
 
-remaining=$(grep -rl Traceback "$OUT" --include=stage.log | wc -l)
+remaining=0
+for log in "${broken[@]}"; do
+  if grep -q Traceback "$log" || [ "$(wc -l <"$log")" -le 2 ]; then
+    remaining=$((remaining + 1))
+  fi
+done
 echo
-echo "still crashing: $remaining"
+echo "still broken: $remaining"
 if [ "$remaining" -eq 0 ]; then
   echo "next: ./run_paper_postprocess.sh to rebuild the merged families"
 else
